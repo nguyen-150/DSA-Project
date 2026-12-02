@@ -1,0 +1,19 @@
+{
+  "scene_id": "scenario_ab_t2_t5",
+  "box_count": 3,
+  "ray": {
+    "origin": [0.000000, 0.000000, 0.000000],
+    "direction": [1.000000, 0.000000, 0.000000],
+    "t_max": 50.000000
+  },
+  "result": {
+    "algorithm": "BVH_FrontToBack",
+    "hit_id": "box_A",
+    "t": 2.000000,
+    "tested_nodes": 1,
+    "tested_primitives": 3,
+    "culled_boxes": 0,
+    "query_time_ms": 0.000583,
+    "oracle_match": true
+  }
+}
