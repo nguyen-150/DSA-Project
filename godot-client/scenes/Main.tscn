@@ -1,0 +1,16 @@
+[gd_scene format=3 uid="uid://b1l7h6747h2b2"]
+
+[ext_resource type="Script" uid="uid://pm11gvjc2gjl" path="res://scripts/Main.gd" id="1_0bbpv"]
+[ext_resource type="Script" uid="uid://c854nd5ndkmb3" path="res://scripts/OrbitCamera.gd" id="1_elqb8"]
+[ext_resource type="Script" uid="uid://c3ar100ejdjk6" path="res://scripts/Axes.gd" id="2_rvslj"]
+
+[node name="Main" type="Node3D" unique_id=1173986826]
+script = ExtResource("1_0bbpv")
+
+[node name="Camera3D" type="Camera3D" parent="." unique_id=1625625368]
+script = ExtResource("1_elqb8")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=26364240]
+
+[node name="Axes" type="Node3D" parent="." unique_id=156129942]
+script = ExtResource("2_rvslj")
