@@ -1,32 +1,50 @@
 extends Node3D
 
-const DATA_PATH := "res://../shared-data/draft_example.json"
+const COLOR_HIT := Color(0.2, 0.9, 0.3, 0.85)
+const COLOR_TESTED := Color(1.0, 0.65, 0.1, 0.6)
+const COLOR_SKIPPED := Color(0.6, 0.6, 0.6, 0.25)
+const COLOR_DEFAULT := Color(0.4, 0.6, 1.0, 0.45)
 
 func _ready():
-	var data := DataLoader.load_json(DATA_PATH)
+	var data := DataLoader.load_all()
 	if data.is_empty():
 		return
-	for b in data["boxes"]:
-		_add_box(int(b["id"]), DataLoader.to_vec3(b["min"]), DataLoader.to_vec3(b["max"]))
-	var origin := DataLoader.to_vec3(data["ray"]["origin"])
-	var dir := DataLoader.to_vec3(data["ray"]["dir"]).normalized()
-	var res = data["result"]
-	var length := 20.0
-	if res["hit_id"] != null:
-		length = float(res["t"])
+	var scene: Dictionary = data["scene"]
+	var result: Dictionary = data["result"]
+	var tested: Array = result["tested_box_ids"]
+	var skipped: Array = result["skipped_box_ids"]
+	for b in scene["boxes"]:
+		var id := str(b["id"])
+		var color := COLOR_DEFAULT
+		if id == str(result["hit_id"]):
+			color = COLOR_HIT
+		elif id in tested:
+			color = COLOR_TESTED
+		elif id in skipped:
+			color = COLOR_SKIPPED
+		_add_box(id, DataLoader.to_vec3(b["min"]), DataLoader.to_vec3(b["max"]), color)
+	var ray: Dictionary = scene["ray"]
+	var origin := DataLoader.to_vec3(ray["origin"])
+	var dir := DataLoader.to_vec3(ray["direction"]).normalized()
+	var length := float(ray.get("t_max", 50.0))
+	if result["hit_id"] != null and result["t"] != null:
+		length = float(result["t"])
 	_add_ray(origin, dir, length)
+	var hud := VisualizerHUD.new()
+	add_child(hud)
+	hud.show_result(result, scene["boxes"].size())
 
-func _add_box(id: int, bmin: Vector3, bmax: Vector3):
+func _add_box(id: String, bmin: Vector3, bmax: Vector3, color: Color):
 	var mesh := BoxMesh.new()
 	mesh.size = bmax - bmin
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.4, 0.6, 1.0, 0.45)
+	mat.albedo_color = color
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mesh.material = mat
 	var node := MeshInstance3D.new()
 	node.mesh = mesh
 	node.position = (bmin + bmax) * 0.5
-	node.name = "Box_%d" % id
+	node.name = id
 	add_child(node)
 
 func _add_ray(origin: Vector3, dir: Vector3, length: float):
