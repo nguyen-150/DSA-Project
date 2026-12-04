@@ -5,10 +5,27 @@ const COLOR_TESTED := Color(1.0, 0.65, 0.1, 0.6)
 const COLOR_SKIPPED := Color(0.6, 0.6, 0.6, 0.25)
 const COLOR_DEFAULT := Color(0.4, 0.6, 1.0, 0.45)
 
+var _world: Node3D      # holds boxes and ray; cleared on every redraw
+var _hud: VisualizerHUD
+
 func _ready():
-	var data := DataLoader.load_all()
+	_world = Node3D.new()
+	_world.name = "World"
+	add_child(_world)
+	_hud = VisualizerHUD.new()
+	add_child(_hud)
+	load_scenario(DataLoader.DEFAULT_FOLDER)
+
+func load_scenario(folder: String):
+	var data := DataLoader.load_all(folder)
 	if data.is_empty():
 		return
+	show_step(data)
+
+func show_step(data: Dictionary):
+	for child in _world.get_children():
+		_world.remove_child(child)
+		child.queue_free()
 	var scene: Dictionary = data["scene"]
 	var result: Dictionary = data["result"]
 	var tested: Array = result["tested_box_ids"]
@@ -30,9 +47,7 @@ func _ready():
 	if result["hit_id"] != null and result["t"] != null:
 		length = float(result["t"])
 	_add_ray(origin, dir, length)
-	var hud := VisualizerHUD.new()
-	add_child(hud)
-	hud.show_result(result, scene["boxes"].size())
+	_hud.show_result(result, scene["boxes"].size())
 
 func _add_box(id: String, bmin: Vector3, bmax: Vector3, color: Color):
 	var mesh := BoxMesh.new()
@@ -45,7 +60,7 @@ func _add_box(id: String, bmin: Vector3, bmax: Vector3, color: Color):
 	node.mesh = mesh
 	node.position = (bmin + bmax) * 0.5
 	node.name = id
-	add_child(node)
+	_world.add_child(node)
 
 func _add_ray(origin: Vector3, dir: Vector3, length: float):
 	var mesh := BoxMesh.new()
@@ -56,7 +71,7 @@ func _add_ray(origin: Vector3, dir: Vector3, length: float):
 	mesh.material = mat
 	var node := MeshInstance3D.new()
 	node.mesh = mesh
-	add_child(node)
+	_world.add_child(node)
 	var mid := origin + dir * length * 0.5
 	var up := Vector3.UP if abs(dir.y) < 0.99 else Vector3.RIGHT
 	node.look_at_from_position(mid, mid + dir, up)
