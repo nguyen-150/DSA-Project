@@ -7,14 +7,36 @@ const COLOR_DEFAULT := Color(0.4, 0.6, 1.0, 0.45)
 
 var _world: Node3D      # holds boxes and ray; cleared on every redraw
 var _hud: VisualizerHUD
+var _cam3d: Camera3D    # orbit camera that already exists in the scene
+var _cam2d: Camera3D    # top-down orthographic camera, created in code
 
 func _ready():
+	_cam3d = $Camera3D
+	_cam2d = Camera3D.new()
+	_cam2d.projection = Camera3D.PROJECTION_ORTHOGONAL
+	_cam2d.rotation_degrees = Vector3(-90, 0, 0)   # look straight down
+	add_child(_cam2d)
 	_world = Node3D.new()
 	_world.name = "World"
 	add_child(_world)
 	_hud = VisualizerHUD.new()
 	add_child(_hud)
 	load_scenario(DataLoader.DEFAULT_FOLDER)
+
+func _unhandled_input(event):
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_T:
+			_set_view_2d(true)
+		elif event.keycode == KEY_ESCAPE:
+			_set_view_2d(false)
+
+func _set_view_2d(enable: bool):
+	if enable:
+		_cam2d.make_current()
+	else:
+		_cam3d.make_current()
+	# stop the orbit camera from rotating while the 2D view is active
+	_cam3d.set_process_unhandled_input(not enable)
 
 func load_scenario(folder: String):
 	var data := DataLoader.load_all(folder)
@@ -30,8 +52,12 @@ func show_step(data: Dictionary):
 	var result: Dictionary = data["result"]
 	var tested: Array = result["tested_box_ids"]
 	var skipped: Array = result["skipped_box_ids"]
+	var bounds_min := Vector3(INF, INF, INF)
+	var bounds_max := Vector3(-INF, -INF, -INF)
 	for b in scene["boxes"]:
 		var id := str(b["id"])
+		var bmin := DataLoader.to_vec3(b["min"])
+		var bmax := DataLoader.to_vec3(b["max"])
 		var color := COLOR_DEFAULT
 		if id == str(result["hit_id"]):
 			color = COLOR_HIT
@@ -39,7 +65,9 @@ func show_step(data: Dictionary):
 			color = COLOR_TESTED
 		elif id in skipped:
 			color = COLOR_SKIPPED
-		_add_box(id, DataLoader.to_vec3(b["min"]), DataLoader.to_vec3(b["max"]), color)
+		_add_box(id, bmin, bmax, color)
+		bounds_min = bounds_min.min(bmin)
+		bounds_max = bounds_max.max(bmax)
 	var ray: Dictionary = scene["ray"]
 	var origin := DataLoader.to_vec3(ray["origin"])
 	var dir := DataLoader.to_vec3(ray["direction"]).normalized()
@@ -47,7 +75,18 @@ func show_step(data: Dictionary):
 	if result["hit_id"] != null and result["t"] != null:
 		length = float(result["t"])
 	_add_ray(origin, dir, length)
+	bounds_min = bounds_min.min(origin)
+	bounds_max = bounds_max.max(origin)
+	_fit_cam2d(bounds_min, bounds_max)
 	_hud.show_result(result, scene["boxes"].size())
+
+func _fit_cam2d(bmin: Vector3, bmax: Vector3):
+	var center := (bmin + bmax) * 0.5
+	var ext := bmax - bmin
+	var viewport_size := get_viewport().get_visible_rect().size
+	var aspect := viewport_size.x / viewport_size.y
+	_cam2d.size = maxf(ext.z, ext.x / aspect) * 1.2 + 2.0
+	_cam2d.position = Vector3(center.x, 100.0, center.z)
 
 func _add_box(id: String, bmin: Vector3, bmax: Vector3, color: Color):
 	var mesh := BoxMesh.new()
