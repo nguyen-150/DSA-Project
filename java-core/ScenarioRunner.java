@@ -1,10 +1,8 @@
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Random;
 
 public class ScenarioRunner {
@@ -149,10 +147,10 @@ public class ScenarioRunner {
         BVHPicker bvh = new BVHPicker(boxes, 10);
         PickingResult res = bvh.pick(ray, tMax, oracle);
 
-        JsonIO.writeSceneState(sharedDir.resolve("scene_state.json"), "scenario_ab_t2_t5", boxes, ray, tMax);
+        JsonIO.writeSceneState(sharedDir.resolve("scene_state.json"), "ab_t2_t5", boxes, ray, tMax);
         JsonIO.writeRayResult(sharedDir.resolve("ray_result.json"), res);
 
-        writeScenarioBundle(scenariosDir.resolve("ab_t2_t5.json"), "scenario_ab_t2_t5", boxes, ray, tMax, res);
+        JsonIO.writeStep(scenariosDir.resolve("ab_t2_t5/step_1"), "ab_t2_t5", boxes, ray, tMax, res);
     }
 
     private static void exportScenarioOccludedCluster(Path scenariosDir, BruteForcePicker oracle) throws IOException {
@@ -167,7 +165,8 @@ public class ScenarioRunner {
 
         BVHPicker bvh = new BVHPicker(boxes, 16);
         PickingResult res = bvh.pick(ray, tMax, oracle);
-        writeScenarioBundle(scenariosDir.resolve("occluded_cluster_50.json"), "occluded_cluster_50", boxes, ray, tMax, res);
+
+        JsonIO.writeStep(scenariosDir.resolve("occluded_cluster_50/step_1"), "occluded_cluster_50", boxes, ray, tMax, res);
     }
 
     private static void exportScenarioDynamicMove(Path scenariosDir, BruteForcePicker oracle) throws IOException {
@@ -177,12 +176,15 @@ public class ScenarioRunner {
         boxes.add(new AABB("box_D", 8.0, -1.0, -1.0, 9.0, 1.0, 1.0));
 
         BVHPicker bvh = new BVHPicker(boxes, 16);
-        bvh.moveBox("box_A", 12.0, -1.0, -1.0, 13.0, 1.0, 1.0);
-
         Ray ray = new Ray(0.0, 0.0, 0.0, 1.0, 0.0, 0.0);
         double tMax = 50.0;
-        PickingResult res = bvh.pick(ray, tMax, oracle);
-        writeScenarioBundle(scenariosDir.resolve("dynamic_move_box_a.json"), "dynamic_move_box_a", bvh.getBoxes(), ray, tMax, res);
+
+        PickingResult step1Res = bvh.pick(ray, tMax, oracle);
+        JsonIO.writeStep(scenariosDir.resolve("dynamic_move_box_a/step_1"), "dynamic_move_box_a", bvh.getBoxes(), ray, tMax, step1Res);
+
+        bvh.moveBox("box_A", 12.0, -1.0, -1.0, 13.0, 1.0, 1.0);
+        PickingResult step2Res = bvh.pick(ray, tMax, oracle);
+        JsonIO.writeStep(scenariosDir.resolve("dynamic_move_box_a/step_2"), "dynamic_move_box_a", bvh.getBoxes(), ray, tMax, step2Res);
     }
 
     private static List<AABB> generateClusteredBoxes(int count, Random rng) {
@@ -207,36 +209,5 @@ public class ScenarioRunner {
                     cx + 0.5 * sx, cy + 0.5 * sy, cz + 0.5 * sz));
         }
         return list;
-    }
-
-    private static void writeScenarioBundle(Path outFile, String sceneId, List<AABB> boxes,
-                                            Ray ray, double tMax, PickingResult res) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\n");
-        sb.append("  \"scene_id\": \"").append(sceneId).append("\",\n");
-        sb.append("  \"box_count\": ").append(boxes.size()).append(",\n");
-        sb.append("  \"ray\": {\n");
-        sb.append("    \"origin\": [").append(fmt(ray.ox)).append(", ").append(fmt(ray.oy)).append(", ").append(fmt(ray.oz)).append("],\n");
-        sb.append("    \"direction\": [").append(fmt(ray.dx)).append(", ").append(fmt(ray.dy)).append(", ").append(fmt(ray.dz)).append("],\n");
-        sb.append("    \"t_max\": ").append(fmt(tMax)).append("\n");
-        sb.append("  },\n");
-        sb.append("  \"result\": {\n");
-        sb.append("    \"algorithm\": \"").append(res.algorithm).append("\",\n");
-        sb.append("    \"hit_id\": ").append(res.hitId == null ? "null" : "\"" + res.hitId + "\"").append(",\n");
-        sb.append("    \"t\": ").append(fmt(res.t)).append(",\n");
-        sb.append("    \"tested_nodes\": ").append(res.testedNodes).append(",\n");
-        sb.append("    \"tested_primitives\": ").append(res.testedPrimitives).append(",\n");
-        sb.append("    \"culled_boxes\": ").append(res.culledBoxes).append(",\n");
-        sb.append("    \"query_time_ms\": ").append(fmt(res.queryTimeMs)).append(",\n");
-        sb.append("    \"oracle_match\": ").append(res.oracleMatch).append("\n");
-        sb.append("  }\n");
-        sb.append("}\n");
-
-        Files.createDirectories(outFile.getParent());
-        Files.writeString(outFile, sb.toString(), StandardCharsets.UTF_8);
-    }
-
-    private static String fmt(double v) {
-        return String.format(Locale.US, "%.6f", v);
     }
 }
