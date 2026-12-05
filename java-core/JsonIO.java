@@ -51,11 +51,14 @@ public class JsonIO {
     }
 
     public static void writeRayResult(Path outPath, PickingResult res) throws IOException {
+        boolean isMiss = (res.hitId == null);
+        String tValue = isMiss ? "null" : fmt(res.t);
+
         StringBuilder sb = new StringBuilder();
         sb.append("{\n");
         sb.append("  \"algorithm\": \"").append(escape(res.algorithm)).append("\",\n");
-        sb.append("  \"hit_id\": ").append(res.hitId == null ? "null" : "\"" + escape(res.hitId) + "\"").append(",\n");
-        sb.append("  \"t\": ").append(fmt(res.t)).append(",\n");
+        sb.append("  \"hit_id\": ").append(isMiss ? "null" : "\"" + escape(res.hitId) + "\"").append(",\n");
+        sb.append("  \"t\": ").append(tValue).append(",\n");
         sb.append("  \"tested_nodes\": ").append(res.testedNodes).append(",\n");
         sb.append("  \"tested_primitives\": ").append(res.testedPrimitives).append(",\n");
         sb.append("  \"culled_boxes\": ").append(res.culledBoxes).append(",\n");
@@ -67,5 +70,12 @@ public class JsonIO {
 
         Files.createDirectories(outPath.getParent());
         Files.writeString(outPath, sb.toString(), StandardCharsets.UTF_8);
+    }
+
+    public static void writeStep(Path stepDir, String sceneId, List<AABB> boxes,
+                                 Ray ray, double tMax, PickingResult res) throws IOException {
+        Files.createDirectories(stepDir);
+        writeSceneState(stepDir.resolve("scene_state.json"), sceneId, boxes, ray, tMax);
+        writeRayResult(stepDir.resolve("ray_result.json"), res);
     }
 }

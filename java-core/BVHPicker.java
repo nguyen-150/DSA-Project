@@ -1,8 +1,10 @@
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class BVHPicker {
     private static final double EPS = 1e-9;
@@ -21,6 +23,7 @@ public class BVHPicker {
     }
 
     private final List<AABB> allBoxes = new ArrayList<>();
+    private final Map<String, Integer> indexByBoxId = new HashMap<>();
     private final Map<String, Node> leafByBoxId = new HashMap<>();
     private final int rebuildThreshold;
 
@@ -30,7 +33,11 @@ public class BVHPicker {
     public BVHPicker(List<AABB> initialBoxes, int rebuildThreshold) {
         this.rebuildThreshold = Math.max(1, rebuildThreshold);
         if (initialBoxes != null) {
-            this.allBoxes.addAll(initialBoxes);
+            for (int i = 0; i < initialBoxes.size(); i++) {
+                AABB b = initialBoxes.get(i);
+                this.allBoxes.add(b);
+                this.indexByBoxId.put(b.id, i);
+            }
         }
         rebuildInternal();
     }
@@ -56,7 +63,6 @@ public class BVHPicker {
     public List<AABB> getBoxes() {
         return new ArrayList<>(allBoxes);
     }
-
 
     private Node buildRecursive(List<AABB> subset, Node parent) {
         Node node = new Node();
@@ -105,6 +111,7 @@ public class BVHPicker {
 
     public void addBox(AABB box) {
         removeBoxInternal(box.id, false);
+        indexByBoxId.put(box.id, allBoxes.size());
         allBoxes.add(box);
         dirtyOps++;
 
@@ -132,8 +139,8 @@ public class BVHPicker {
 
     public boolean moveBox(String boxId, double newMinX, double newMinY, double newMinZ,
                            double newMaxX, double newMaxY, double newMaxZ) {
-        int idx = indexOfBox(boxId);
-        if (idx < 0) {
+        Integer idx = indexByBoxId.get(boxId);
+        if (idx == null) {
             return false;
         }
         AABB updated = new AABB(boxId, newMinX, newMinY, newMinZ, newMaxX, newMaxY, newMaxZ);
@@ -156,11 +163,19 @@ public class BVHPicker {
     }
 
     private boolean removeBoxInternal(String boxId, boolean doRefit) {
-        int idx = indexOfBox(boxId);
-        if (idx < 0) {
+        Integer idxObj = indexByBoxId.remove(boxId);
+        if (idxObj == null) {
             return false;
         }
-        allBoxes.remove(idx);
+        int idx = idxObj;
+        int lastIdx = allBoxes.size() - 1;
+        if (idx != lastIdx) {
+            AABB lastBox = allBoxes.get(lastIdx);
+            allBoxes.set(idx, lastBox);
+            indexByBoxId.put(lastBox.id, idx);
+        }
+        allBoxes.remove(lastIdx);
+
         Node leaf = leafByBoxId.remove(boxId);
         if (leaf != null && leaf.boxes != null) {
             leaf.boxes.removeIf(b -> b.id.equals(boxId));
@@ -185,9 +200,16 @@ public class BVHPicker {
         if (curr.isLeaf()) {
             return curr;
         }
-        double leftCost = AABB.union("tmp", curr.left.bounds, box).surfaceArea();
-        double rightCost = AABB.union("tmp", curr.right.bounds, box).surfaceArea();
+        double leftCost = unionSurfaceArea(curr.left.bounds, box);
+        double rightCost = unionSurfaceArea(curr.right.bounds, box);
         return (leftCost <= rightCost) ? findBestLeafForInsert(curr.left, box) : findBestLeafForInsert(curr.right, box);
+    }
+
+    private static double unionSurfaceArea(AABB a, AABB b) {
+        double dx = Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX);
+        double dy = Math.max(a.maxY, b.maxY) - Math.min(a.minY, b.minY);
+        double dz = Math.max(a.maxZ, b.maxZ) - Math.min(a.minZ, b.minZ);
+        return 2.0 * (dx * dy + dy * dz + dz * dx);
     }
 
     private void refitUpward(Node start) {
@@ -212,24 +234,67 @@ public class BVHPicker {
         }
     }
 
+    public PickingResult pickFast(Ray ray, double tMax) {
+        long startNs = System.nanoTime();
+
+        FastState state = new FastState();
+        if (root != null && tMax >= 0.0) {
+            double invDx = 1.0 / ray.dx;
+            double invDy = 1.0 / ray.dy;
+            double invDz = 1.0 / ray.dz;
+            double rootEnter = intersectSlab(root.bounds, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, tMax);
+            if (!Double.isNaN(rootEnter)) {
+                traverseFast(root, ray, invDx, invDy, invDz, tMax, state);
+            } else {
+                state.testedNodes = 1;
+            }
+        }
+
+        long elapsedNs = System.nanoTime() - startNs;
+        double finalT = (state.bestId == null) ? -1.0 : state.bestT;
+        int culledBoxes = Math.max(0, allBoxes.size() - state.testedPrimitives);
+
+        return new PickingResult(
+                "BVH_FrontToBack_Fast",
+                state.bestId,
+                finalT,
+                state.testedNodes,
+                state.testedPrimitives,
+                culledBoxes,
+                List.of(),
+                List.of(),
+                elapsedNs / 1_000_000.0,
+                true
+        );
+    }
+
     public PickingResult pick(Ray ray, double tMax, BruteForcePicker oracle) {
         long startNs = System.nanoTime();
 
-        SearchState state = new SearchState();
+        TraceState state = new TraceState();
         if (root != null && tMax >= 0.0) {
-            traverse(root, ray, tMax, state);
+            double invDx = 1.0 / ray.dx;
+            double invDy = 1.0 / ray.dy;
+            double invDz = 1.0 / ray.dz;
+            double rootEnter = intersectSlab(root.bounds, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, tMax);
+            if (!Double.isNaN(rootEnter)) {
+                traverseTrace(root, ray, invDx, invDy, invDz, tMax, state);
+            } else {
+                state.testedNodes = 1;
+            }
         }
 
         long elapsedNs = System.nanoTime() - startNs;
         double finalT = (state.bestId == null) ? -1.0 : state.bestT;
 
-        List<String> skippedIds = new ArrayList<>();
+        Set<String> testedSet = new HashSet<>(state.testedBoxIds);
+        List<String> skippedIds = new ArrayList<>(Math.max(0, allBoxes.size() - testedSet.size()));
         for (AABB b : allBoxes) {
-            if (!state.testedBoxIds.contains(b.id)) {
+            if (!testedSet.contains(b.id)) {
                 skippedIds.add(b.id);
             }
         }
-        int culledBoxes = Math.max(0, allBoxes.size() - state.testedBoxIds.size());
+        int culledBoxes = skippedIds.size();
 
         boolean matches = true;
         if (oracle != null) {
@@ -255,28 +320,29 @@ public class BVHPicker {
         );
     }
 
-    private static class SearchState {
+    private static class FastState {
         String bestId = null;
         double bestT = Double.POSITIVE_INFINITY;
         int testedNodes = 0;
         int testedPrimitives = 0;
-        List<String> testedBoxIds = new ArrayList<>();
     }
 
-    private void traverse(Node node, Ray ray, double tMax, SearchState state) {
+    private static class TraceState extends FastState {
+        final List<String> testedBoxIds = new ArrayList<>();
+    }
+
+    private void traverseFast(Node node, Ray ray, double invDx, double invDy, double invDz,
+                              double tMax, FastState state) {
         state.testedNodes++;
-        double limit = Math.min(tMax, state.bestT + EPS);
-        Double enterT = node.bounds.intersectRay(ray, limit);
-        if (enterT == null || enterT > state.bestT + EPS) {
-            return;
-        }
 
         if (node.isLeaf()) {
-            for (AABB box : node.boxes) {
+            List<AABB> leafBoxes = node.boxes;
+            for (int i = 0, n = leafBoxes.size(); i < n; i++) {
+                AABB box = leafBoxes.get(i);
                 state.testedPrimitives++;
-                state.testedBoxIds.add(box.id);
-                Double hitT = box.intersectRay(ray, Math.min(tMax, state.bestT + EPS));
-                if (hitT != null) {
+                double limit = Math.min(tMax, state.bestT + EPS);
+                double hitT = intersectSlab(box, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, limit);
+                if (!Double.isNaN(hitT)) {
                     if (hitT < state.bestT - EPS) {
                         state.bestT = hitT;
                         state.bestId = box.id;
@@ -290,35 +356,113 @@ public class BVHPicker {
             return;
         }
 
-        Double leftT = (node.left != null) ? node.left.bounds.intersectRay(ray, limit) : null;
-        Double rightT = (node.right != null) ? node.right.bounds.intersectRay(ray, limit) : null;
+        double limit = Math.min(tMax, state.bestT + EPS);
+        double leftT = (node.left != null)
+                ? intersectSlab(node.left.bounds, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, limit)
+                : Double.NaN;
+        double rightT = (node.right != null)
+                ? intersectSlab(node.right.bounds, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, limit)
+                : Double.NaN;
 
-        if (leftT != null && rightT != null) {
+        boolean hitLeft = !Double.isNaN(leftT);
+        boolean hitRight = !Double.isNaN(rightT);
+
+        if (hitLeft && hitRight) {
             if (leftT <= rightT) {
-                traverse(node.left, ray, tMax, state);
+                traverseFast(node.left, ray, invDx, invDy, invDz, tMax, state);
                 if (rightT <= state.bestT + EPS) {
-                    traverse(node.right, ray, tMax, state);
+                    traverseFast(node.right, ray, invDx, invDy, invDz, tMax, state);
                 }
             } else {
-                traverse(node.right, ray, tMax, state);
+                traverseFast(node.right, ray, invDx, invDy, invDz, tMax, state);
                 if (leftT <= state.bestT + EPS) {
-                    traverse(node.left, ray, tMax, state);
+                    traverseFast(node.left, ray, invDx, invDy, invDz, tMax, state);
                 }
             }
-        } else if (leftT != null) {
-            traverse(node.left, ray, tMax, state);
-        } else if (rightT != null) {
-            traverse(node.right, ray, tMax, state);
+        } else if (hitLeft) {
+            traverseFast(node.left, ray, invDx, invDy, invDz, tMax, state);
+        } else if (hitRight) {
+            traverseFast(node.right, ray, invDx, invDy, invDz, tMax, state);
         }
     }
 
-    private int indexOfBox(String boxId) {
-        for (int i = 0; i < allBoxes.size(); i++) {
-            if (allBoxes.get(i).id.equals(boxId)) {
-                return i;
+    private void traverseTrace(Node node, Ray ray, double invDx, double invDy, double invDz,
+                               double tMax, TraceState state) {
+        state.testedNodes++;
+
+        if (node.isLeaf()) {
+            List<AABB> leafBoxes = node.boxes;
+            for (int i = 0, n = leafBoxes.size(); i < n; i++) {
+                AABB box = leafBoxes.get(i);
+                state.testedPrimitives++;
+                state.testedBoxIds.add(box.id);
+                double limit = Math.min(tMax, state.bestT + EPS);
+                double hitT = intersectSlab(box, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, limit);
+                if (!Double.isNaN(hitT)) {
+                    if (hitT < state.bestT - EPS) {
+                        state.bestT = hitT;
+                        state.bestId = box.id;
+                    } else if (Math.abs(hitT - state.bestT) <= EPS
+                            && state.bestId != null
+                            && box.id.compareTo(state.bestId) < 0) {
+                        state.bestId = box.id;
+                    }
+                }
             }
+            return;
         }
-        return -1;
+
+        double limit = Math.min(tMax, state.bestT + EPS);
+        double leftT = (node.left != null)
+                ? intersectSlab(node.left.bounds, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, limit)
+                : Double.NaN;
+        double rightT = (node.right != null)
+                ? intersectSlab(node.right.bounds, ray.ox, ray.oy, ray.oz, invDx, invDy, invDz, limit)
+                : Double.NaN;
+
+        boolean hitLeft = !Double.isNaN(leftT);
+        boolean hitRight = !Double.isNaN(rightT);
+
+        if (hitLeft && hitRight) {
+            if (leftT <= rightT) {
+                traverseTrace(node.left, ray, invDx, invDy, invDz, tMax, state);
+                if (rightT <= state.bestT + EPS) {
+                    traverseTrace(node.right, ray, invDx, invDy, invDz, tMax, state);
+                }
+            } else {
+                traverseTrace(node.right, ray, invDx, invDy, invDz, tMax, state);
+                if (leftT <= state.bestT + EPS) {
+                    traverseTrace(node.left, ray, invDx, invDy, invDz, tMax, state);
+                }
+            }
+        } else if (hitLeft) {
+            traverseTrace(node.left, ray, invDx, invDy, invDz, tMax, state);
+        } else if (hitRight) {
+            traverseTrace(node.right, ray, invDx, invDy, invDz, tMax, state);
+        }
+    }
+
+    private static double intersectSlab(AABB b, double ox, double oy, double oz,
+                                        double invDx, double invDy, double invDz, double limit) {
+        double t1 = (b.minX - ox) * invDx;
+        double t2 = (b.maxX - ox) * invDx;
+        double tmin = Math.min(t1, t2);
+        double tmax = Math.max(t1, t2);
+
+        double ty1 = (b.minY - oy) * invDy;
+        double ty2 = (b.maxY - oy) * invDy;
+        tmin = Math.max(tmin, Math.min(ty1, ty2));
+        tmax = Math.min(tmax, Math.max(ty1, ty2));
+
+        double tz1 = (b.minZ - oz) * invDz;
+        double tz2 = (b.maxZ - oz) * invDz;
+        tmin = Math.max(tmin, Math.min(tz1, tz2));
+        tmax = Math.min(tmax, Math.max(tz1, tz2));
+
+        if (tmax < Math.max(0.0, tmin) || tmin > limit) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, tmin);
     }
 
     private static AABB computeBounds(String id, List<AABB> list) {
