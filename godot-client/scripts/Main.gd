@@ -21,8 +21,11 @@ func _ready():
 	add_child(_world)
 	_hud = VisualizerHUD.new()
 	add_child(_hud)
-	load_scenario(DataLoader.DEFAULT_FOLDER)
-
+	var demo := DemoController.new()
+	demo.step_changed.connect(show_step)
+	add_child(demo)
+	demo.start()
+	
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_T:
@@ -37,12 +40,6 @@ func _set_view_2d(enable: bool):
 		_cam3d.make_current()
 	# stop the orbit camera from rotating while the 2D view is active
 	_cam3d.set_process_unhandled_input(not enable)
-
-func load_scenario(folder: String):
-	var data := DataLoader.load_all(folder)
-	if data.is_empty():
-		return
-	show_step(data)
 
 func show_step(data: Dictionary):
 	for child in _world.get_children():
