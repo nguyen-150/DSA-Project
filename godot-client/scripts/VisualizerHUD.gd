@@ -33,3 +33,4 @@ func show_result(result: Dictionary, box_count: int):
 	s += "[color=orange]Orange[/color]: tested, missed\n"
 	s += "[color=gray]Gray[/color]: culled by BVH"
 	_label.text = s
+	s += "\n\n[T] 2D top view    [Esc] back to 3D"
