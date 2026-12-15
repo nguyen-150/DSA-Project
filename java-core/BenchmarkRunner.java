@@ -1,4 +1,7 @@
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +24,8 @@ public class BenchmarkRunner {
         BruteForcePicker oracle = new BruteForcePicker();
         runStaticQueryBenchmark(resultsDir.resolve("bvh_vs_oracle.csv"), oracle);
         runDynamicUpdateBenchmark(resultsDir.resolve("dynamic_refit_vs_rebuild.csv"), oracle);
+        runMemoryBenchmark(resultsDir.resolve("memory_usage.csv"));
+        runDistributionBenchmark(resultsDir.resolve("distributions_worst_case.csv"), oracle);
     }
 
     private static void runStaticQueryBenchmark(Path csvPath, BruteForcePicker oracle) throws IOException {
@@ -42,6 +47,7 @@ public class BenchmarkRunner {
 
             for (Ray r : warmupRays) {
                 oracle.pick(boxes, r, tMax);
+                oracle.pickFast(boxes, r, tMax);
                 bvh.pick(r, tMax, null);
                 bvh.pickFast(r, tMax);
             }
@@ -58,6 +64,18 @@ public class BenchmarkRunner {
             appendRow(csv, n, "BruteForceOracle", MEASURED_QUERIES, oracleTimesMs,
                     0.0, (double) oraclePrimsTotal / MEASURED_QUERIES, 0.0, 1.0);
             printRow(n, "BruteForceOracle", oracleTimesMs, (double) oraclePrimsTotal / MEASURED_QUERIES, 0.0);
+
+            // Brute-force "sạch": không tạo danh sách id. Đây mới là đường cơ sở công bằng để so với
+            // BVH_FrontToBack_Fast (BruteForceOracle và BVH_FrontToBack phải cộng thêm chi phí O(N) để ghi vết).
+            double[] oracleFastTimesMs = new double[MEASURED_QUERIES];
+            for (int i = 0; i < MEASURED_QUERIES; i++) {
+                long t0 = System.nanoTime();
+                oracle.pickFast(boxes, testRays[i], tMax);
+                oracleFastTimesMs[i] = (System.nanoTime() - t0) / 1_000_000.0;
+            }
+            appendRow(csv, n, "BruteForce_Fast", MEASURED_QUERIES, oracleFastTimesMs,
+                    0.0, (double) n, 0.0, 1.0);
+            printRow(n, "BruteForce_Fast", oracleFastTimesMs, (double) n, 0.0);
 
             double[] traceTimesMs = new double[MEASURED_QUERIES];
             long traceNodes = 0, tracePrims = 0, traceCulled = 0;
@@ -120,7 +138,7 @@ public class BenchmarkRunner {
 
     private static void runDynamicUpdateBenchmark(Path csvPath, BruteForcePicker oracle) throws IOException {
         StringBuilder csv = new StringBuilder();
-        csv.append("box_count,mode,ops,avg_update_ms,p95_update_ms,post_query_avg_ms,post_avg_tested_prims,oracle_match_rate\n");
+        csv.append("box_count,mode,ops,avg_update_ms,p95_update_ms,post_query_avg_ms,post_avg_tested_prims,oracle_match_rate,tree_cost,rebuilds\n");
 
         System.out.println("\n=== DYNAMIC UPDATE BENCHMARK (REFIT VS REBUILD) ===");
         System.out.printf(Locale.US, "%-10s | %-18s | %-12s | %-12s | %-12s | %-10s%n",
@@ -146,9 +164,10 @@ public class BenchmarkRunner {
                 refitTimes[op] = (System.nanoTime() - t0) / 1_000_000.0;
             }
             QueryStats refitQuery = evalQueries(refitBvh, oracle, evalRays, tMax);
-            csv.append(String.format(Locale.US, "%d,%s,%d,%.6f,%.6f,%.6f,%.2f,%.4f%n",
+            csv.append(String.format(Locale.US, "%d,%s,%d,%.6f,%.6f,%.6f,%.2f,%.4f,%.4f,%d%n",
                     n, "RefitOnly", DYNAMIC_OPS, average(refitTimes), percentile(refitTimes, 0.95),
-                    refitQuery.avgMs, refitQuery.avgPrims, refitQuery.matchRate));
+                    refitQuery.avgMs, refitQuery.avgPrims, refitQuery.matchRate,
+                    refitBvh.treeCost(), refitBvh.getRebuildCount() - 1));
             System.out.printf(Locale.US, "%-10d | %-18s | %-12.4f | %-12.4f | %-12.4f | %-10.1f%n",
                     n, "RefitOnly", average(refitTimes), percentile(refitTimes, 0.95),
                     refitQuery.avgMs, refitQuery.avgPrims);
@@ -168,16 +187,320 @@ public class BenchmarkRunner {
                 rebuildTimes[op] = (System.nanoTime() - t0) / 1_000_000.0;
             }
             QueryStats rebuildQuery = evalQueries(rebuildBvh, oracle, evalRays, tMax);
-            csv.append(String.format(Locale.US, "%d,%s,%d,%.6f,%.6f,%.6f,%.2f,%.4f%n",
+            csv.append(String.format(Locale.US, "%d,%s,%d,%.6f,%.6f,%.6f,%.2f,%.4f,%.4f,%d%n",
                     n, "FullRebuild", rebuildSamples, average(rebuildTimes), percentile(rebuildTimes, 0.95),
-                    rebuildQuery.avgMs, rebuildQuery.avgPrims, rebuildQuery.matchRate));
+                    rebuildQuery.avgMs, rebuildQuery.avgPrims, rebuildQuery.matchRate,
+                    rebuildBvh.treeCost(), rebuildBvh.getRebuildCount() - 1));
             System.out.printf(Locale.US, "%-10d | %-18s | %-12.4f | %-12.4f | %-12.4f | %-10.1f%n",
                     n, "FullRebuild", average(rebuildTimes), percentile(rebuildTimes, 0.95),
                     rebuildQuery.avgMs, rebuildQuery.avgPrims);
+
+            // Chế độ lai: refit mỗi thao tác, chỉ rebuild khi hộp cha phình quá 2x so với lúc dựng.
+            // Chi phí rebuild được "chia đều" vào avg_update_ms nên so sánh được với hai chế độ trên.
+            BVHPicker hybridBvh = new BVHPicker(baseBoxes, Integer.MAX_VALUE, BVHPicker.Strategy.MEDIAN, 2.0);
+            double[] hybridTimes = new double[DYNAMIC_OPS];
+            Random rng3 = new Random(888L + n);
+            for (int op = 0; op < DYNAMIC_OPS; op++) {
+                AABB target = baseBoxes.get(rng3.nextInt(n));
+                double dx = (rng3.nextDouble() - 0.5) * 1.5;
+                double dy = (rng3.nextDouble() - 0.5) * 1.5;
+                double dz = (rng3.nextDouble() - 0.5) * 1.5;
+                long t0 = System.nanoTime();
+                hybridBvh.moveBox(target.id, target.minX + dx, target.minY + dy, target.minZ + dz,
+                        target.maxX + dx, target.maxY + dy, target.maxZ + dz);
+                hybridTimes[op] = (System.nanoTime() - t0) / 1_000_000.0;
+            }
+            QueryStats hybridQuery = evalQueries(hybridBvh, oracle, evalRays, tMax);
+            csv.append(String.format(Locale.US, "%d,%s,%d,%.6f,%.6f,%.6f,%.2f,%.4f,%.4f,%d%n",
+                    n, "RefitInflation2x", DYNAMIC_OPS, average(hybridTimes), percentile(hybridTimes, 0.95),
+                    hybridQuery.avgMs, hybridQuery.avgPrims, hybridQuery.matchRate,
+                    hybridBvh.treeCost(), hybridBvh.getRebuildCount() - 1));
+            System.out.printf(Locale.US, "%-10d | %-18s | %-12.4f | %-12.4f | %-12.4f | %-10.1f%n",
+                    n, "RefitInflation2x", average(hybridTimes), percentile(hybridTimes, 0.95),
+                    hybridQuery.avgMs, hybridQuery.avgPrims);
         }
 
         Files.writeString(csvPath, csv.toString(), StandardCharsets.UTF_8);
         System.out.println("Saved dynamic CSV report to: " + csvPath.toAbsolutePath());
+    }
+
+    // ------------------------------------------------------------------ bộ nhớ (Peak RAM)
+
+    private static long usedHeapAfterGc() {
+        for (int i = 0; i < 3; i++) {
+            System.gc();
+        }
+        try {
+            Thread.sleep(50);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        Runtime rt = Runtime.getRuntime();
+        return rt.totalMemory() - rt.freeMemory();
+    }
+
+    private static void resetHeapPeaks() {
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+            if (pool.getType() == MemoryType.HEAP) {
+                pool.resetPeakUsage();
+            }
+        }
+    }
+
+    /** Tổng đỉnh sử dụng của các vùng heap: cận trên của peak heap (các vùng không nhất thiết đạt đỉnh cùng lúc). */
+    private static double heapPeakMb() {
+        long sum = 0;
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+            if (pool.getType() == MemoryType.HEAP) {
+                sum += pool.getPeakUsage().getUsed();
+            }
+        }
+        return sum / (1024.0 * 1024.0);
+    }
+
+    /**
+     * Đo bộ nhớ và chi phí dựng cây cho từng quy mô và từng cách chia nút (MEDIAN / SAH).
+     * scene_mb: heap giữ lại bởi danh sách hộp; bvh_mb: heap giữ lại thêm bởi cây BVH (sau GC);
+     * peak_heap_mb: cận trên đỉnh heap trong lúc dựng cây và chạy 200 truy vấn.
+     */
+    private static void runMemoryBenchmark(Path csvPath) throws IOException {
+        StringBuilder csv = new StringBuilder();
+        csv.append("box_count,strategy,build_ms,scene_mb,bvh_mb,peak_heap_mb,node_count,max_depth,tree_cost\n");
+
+        System.out.println("\n=== MEMORY & BUILD BENCHMARK ===");
+        System.out.printf(Locale.US, "%-10s | %-8s | %-10s | %-9s | %-9s | %-12s | %-9s | %-6s%n",
+                "Boxes", "Strategy", "Build(ms)", "Scene MB", "BVH MB", "Peak heap MB", "Nodes", "Depth");
+        System.out.println("-------------------------------------------------------------------------------------");
+
+        // Khởi động JIT cho cả hai cách dựng cây trước khi đo thời gian build
+        List<AABB> warmScene = generateScene(2000, 1L);
+        for (int i = 0; i < 40; i++) {
+            for (BVHPicker.Strategy strategy : BVHPicker.Strategy.values()) {
+                BVHPicker warm = new BVHPicker(warmScene, 32, strategy);
+if (warm.size() != 2000) throw new IllegalStateException();
+            }
+        }
+
+        double mb = 1024.0 * 1024.0;
+        for (int n : SCENE_SIZES) {
+            for (BVHPicker.Strategy strategy : BVHPicker.Strategy.values()) {
+                long base0 = usedHeapAfterGc();
+                List<AABB> boxes = generateScene(n, 2026L + n);
+                long sceneBytes = Math.max(0L, usedHeapAfterGc() - base0);   // < nhiễu GC ở quy mô nhỏ nên chặn dưới bằng 0
+
+                resetHeapPeaks();
+                long base1 = usedHeapAfterGc();
+                BVHPicker bvh = new BVHPicker(boxes, 32, strategy);
+                long bvhBytes = Math.max(0L, usedHeapAfterGc() - base1);
+
+                Ray[] rays = generateRays(200, boxes, 9000L + n);
+                for (Ray r : rays) {
+                    bvh.pickFast(r, 120.0);
+                }
+                double peakMb = heapPeakMb();
+
+                double bestBuildMs = Double.POSITIVE_INFINITY;
+                for (int rep = 0; rep < 6; rep++) {   // 6 lần dựng, lấy nhỏ nhất (loại nhiễu JIT)
+                    long t0 = System.nanoTime();
+                    BVHPicker tmp = new BVHPicker(boxes, 32, strategy);
+                    bestBuildMs = Math.min(bestBuildMs, (System.nanoTime() - t0) / 1_000_000.0);
+                    if (tmp.size() != n) {
+                        throw new IllegalStateException("size mismatch");
+                    }
+                }
+
+                csv.append(String.format(Locale.US, "%d,%s,%.3f,%.3f,%.3f,%.3f,%d,%d,%.4f%n",
+                        n, strategy, bestBuildMs, sceneBytes / mb, bvhBytes / mb, peakMb,
+                        bvh.nodeCount(), bvh.maxDepth(), bvh.treeCost()));
+                System.out.printf(Locale.US, "%-10d | %-8s | %-10.2f | %-9.2f | %-9.2f | %-12.2f | %-9d | %-6d%n",
+                        n, strategy, bestBuildMs, sceneBytes / mb, bvhBytes / mb, peakMb,
+                        bvh.nodeCount(), bvh.maxDepth());
+            }
+        }
+
+        Files.writeString(csvPath, csv.toString(), StandardCharsets.UTF_8);
+        System.out.println("Saved memory CSV report to: " + csvPath.toAbsolutePath());
+    }
+
+    // ------------------------------------------------------------------ ca xấu và phân bố khác
+
+    private static final String[] DISTRIBUTIONS = {"uniform", "clustered", "grid_face_rays", "nested_overlap", "coplanar_ties", "all_miss"};
+
+    /**
+     * So BruteForce_Fast với BVH (MEDIAN và SAH, đều dùng pickFast) trên nhiều phân bố cảnh:
+     *  uniform        - hộp rải đều ngẫu nhiên
+     *  clustered      - cụm hộp (giống benchmark tĩnh)
+     *  grid_face_rays - lưới hộp chạm mặt nhau, tia song song trục nằm đúng trên mặt (ca biên ở quy mô lớn)
+     *  nested_overlap - hộp lồng nhau quanh một tâm; BVH vẫn cắt tỉa tốt nhờ duyệt gần trước + dừng sớm
+     *  coplanar_ties  - CA XẤU THẬT: mọi hộp chung mặt trước x=10 và cùng chứa đường đi của tia, nên mọi hộp có
+     *                   cùng t = 10; không nút nào bị cắt được (cần tie-break theo id), BVH suy biến về O(N)
+     *  all_miss       - ca tốt nhất: mọi tia hướng ra xa cảnh
+     */
+    private static void runDistributionBenchmark(Path csvPath, BruteForcePicker oracle) throws IOException {
+        int[] sizes = {10000, 100000};
+        int warm = 100;
+        int measured = 300;
+        double tMax = 120.0;
+
+        StringBuilder csv = new StringBuilder();
+        csv.append("distribution,box_count,algorithm,queries,avg_ms,p95_ms,avg_tested_nodes,avg_tested_primitives,hit_rate,oracle_match_rate\n");
+
+        System.out.println("\n=== DISTRIBUTION / WORST-CASE BENCHMARK ===");
+        System.out.printf(Locale.US, "%-15s | %-8s | %-18s | %-9s | %-9s | %-10s | %-8s%n",
+                "Distribution", "Boxes", "Algorithm", "Avg (ms)", "P95 (ms)", "Avg Prims", "HitRate");
+        System.out.println("-------------------------------------------------------------------------------------");
+
+        for (String dist : DISTRIBUTIONS) {
+            for (int n : sizes) {
+                long seed = 31L * n + dist.hashCode();
+                List<AABB> boxes = generateDistribution(dist, n, seed);
+                Ray[] warmRays = generateDistributionRays(dist, warm, boxes, seed + 1);
+                Ray[] rays = generateDistributionRays(dist, measured, boxes, seed + 2);
+
+                BVHPicker median = new BVHPicker(boxes, 32, BVHPicker.Strategy.MEDIAN);
+                BVHPicker sah = new BVHPicker(boxes, 32, BVHPicker.Strategy.SAH);
+
+                for (Ray r : warmRays) {
+                    oracle.pickFast(boxes, r, tMax);
+                    median.pickFast(r, tMax);
+                    sah.pickFast(r, tMax);
+                }
+
+                PickingResult[] ref = new PickingResult[measured];
+                for (int i = 0; i < measured; i++) {
+                    ref[i] = oracle.pick(boxes, rays[i], tMax);
+                }
+
+                for (int a = 0; a < 3; a++) {
+                    String name = (a == 0) ? "BruteForce_Fast" : (a == 1 ? "BVH_Median_Fast" : "BVH_SAH_Fast");
+                    double[] times = new double[measured];
+                    long nodes = 0, prims = 0;
+                    int hits = 0, matches = 0;
+                    for (int i = 0; i < measured; i++) {
+                        long t0 = System.nanoTime();
+                        PickingResult r = (a == 0) ? oracle.pickFast(boxes, rays[i], tMax)
+                                : (a == 1 ? median.pickFast(rays[i], tMax) : sah.pickFast(rays[i], tMax));
+                        times[i] = (System.nanoTime() - t0) / 1_000_000.0;
+                        nodes += r.testedNodes;
+                        prims += r.testedPrimitives;
+                        if (r.hitId != null) hits++;
+                        if (sameHit(r, ref[i])) matches++;
+                    }
+                    csv.append(String.format(Locale.US, "%s,%d,%s,%d,%.6f,%.6f,%.2f,%.2f,%.4f,%.4f%n",
+                            dist, n, name, measured, average(times), percentile(times, 0.95),
+                            (double) nodes / measured, (double) prims / measured,
+                            (double) hits / measured, (double) matches / measured));
+                    System.out.printf(Locale.US, "%-15s | %-8d | %-18s | %-9.4f | %-9.4f | %-10.1f | %-8.2f%n",
+                            dist, n, name, average(times), percentile(times, 0.95),
+                            (double) prims / measured, (double) hits / measured);
+                }
+            }
+        }
+
+        Files.writeString(csvPath, csv.toString(), StandardCharsets.UTF_8);
+        System.out.println("Saved distribution CSV report to: " + csvPath.toAbsolutePath());
+    }
+
+    private static List<AABB> generateDistribution(String dist, int n, long seed) {
+        Random rng = new Random(seed);
+        switch (dist) {
+            case "clustered" -> {
+                return generateScene(n, seed);
+            }
+            case "grid_face_rays" -> {
+                int side = (int) Math.ceil(Math.cbrt(n));
+                List<AABB> list = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    int x = i % side, y = (i / side) % side, z = i / (side * side);
+                    list.add(new AABB("obj_" + i, x, y, z, x + 1.0, y + 1.0, z + 1.0));   // chạm mặt nhau
+                }
+                return list;
+            }
+            case "coplanar_ties" -> {
+                List<AABB> list = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    double h = 2.0 + rng.nextDouble() * 3.0;                  // nửa cạnh trong mặt phẳng YZ
+                    double cy = (rng.nextDouble() - 0.5), cz = (rng.nextDouble() - 0.5);
+                    double depth = 1.0 + rng.nextDouble() * 4.0;
+                    list.add(new AABB("obj_" + i, 10.0, cy - h, cz - h, 10.0 + depth, cy + h, cz + h));
+                }
+                return list;
+            }
+            case "nested_overlap" -> {
+                List<AABB> list = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    double h = 0.5 + rng.nextDouble() * 15.0;                 // nửa cạnh 0.5..15.5
+                    double cx = (rng.nextDouble() - 0.5), cy = (rng.nextDouble() - 0.5), cz = (rng.nextDouble() - 0.5);
+                    list.add(new AABB("obj_" + i, cx - h, cy - h, cz - h, cx + h, cy + h, cz + h));
+                }
+                return list;
+            }
+            default -> {   // uniform, all_miss
+                List<AABB> list = new ArrayList<>(n);
+                double spread = 8.0 * Math.cbrt(n / 1000.0) * 5.0;           // mật độ gần như cố định khi n tăng
+                for (int i = 0; i < n; i++) {
+                    double cx = (rng.nextDouble() - 0.5) * spread;
+                    double cy = (rng.nextDouble() - 0.5) * spread;
+                    double cz = (rng.nextDouble() - 0.5) * spread;
+                    double sx = 0.5 + rng.nextDouble() * 1.5;
+                    double sy = 0.5 + rng.nextDouble() * 1.5;
+                    double sz = 0.5 + rng.nextDouble() * 1.5;
+                    list.add(new AABB("obj_" + i, cx - 0.5 * sx, cy - 0.5 * sy, cz - 0.5 * sz,
+                            cx + 0.5 * sx, cy + 0.5 * sy, cz + 0.5 * sz));
+                }
+                return list;
+            }
+        }
+    }
+
+    private static Ray[] generateDistributionRays(String dist, int count, List<AABB> boxes, long seed) {
+        Random rng = new Random(seed);
+        Ray[] rays = new Ray[count];
+        switch (dist) {
+            case "grid_face_rays" -> {
+                int side = (int) Math.ceil(Math.cbrt(boxes.size()));
+                for (int i = 0; i < count; i++) {
+                    // gốc tia có tọa độ nguyên -> nằm đúng trên mặt/cạnh hộp; hướng song song một trục
+                    double a = rng.nextInt(side + 1), b = rng.nextInt(side + 1);
+                    switch (i % 3) {
+                        case 0 -> rays[i] = new Ray(-5.0, a, b, 1.0, 0.0, 0.0);
+                        case 1 -> rays[i] = new Ray(a, -5.0, b, 0.0, 1.0, 0.0);
+                        default -> rays[i] = new Ray(a, b, -5.0, 0.0, 0.0, 1.0);
+                    }
+                }
+                return rays;
+            }
+            case "coplanar_ties" -> {
+                for (int i = 0; i < count; i++) {
+                    // tia +X từ x=0, (y, z) trong [-1, 1]: xuyên mặt trước x=10 của MỌI hộp tại cùng t = 10
+                    rays[i] = new Ray(0.0, (rng.nextDouble() - 0.5) * 2.0, (rng.nextDouble() - 0.5) * 2.0, 1.0, 0.0, 0.0);
+                }
+                return rays;
+            }
+            case "nested_overlap" -> {
+                for (int i = 0; i < count; i++) {
+                    // từ ngoài (cách tâm 40..60) bắn vào gần tâm: xuyên qua mọi hộp lồng nhau
+                    double dx = rng.nextGaussian(), dy = rng.nextGaussian(), dz = rng.nextGaussian();
+                    double len = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-9;
+                    double r = 40.0 + rng.nextDouble() * 20.0;
+                    rays[i] = new Ray(dx / len * r, dy / len * r, dz / len * r, -dx, -dy, -dz);
+                }
+                return rays;
+            }
+            case "all_miss" -> {
+                for (int i = 0; i < count; i++) {
+                    double dx = rng.nextGaussian(), dy = rng.nextGaussian(), dz = rng.nextGaussian();
+                    double len = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-9;
+                    double spread = 8.0 * Math.cbrt(boxes.size() / 1000.0) * 5.0;
+                    double r = spread * 2.0;                                   // ngoài cảnh, hướng ra xa tâm
+                    rays[i] = new Ray(dx / len * r, dy / len * r, dz / len * r, dx, dy, dz);
+                }
+                return rays;
+            }
+            default -> {
+                return generateRays(count, boxes, seed);
+            }
+        }
     }
 
     private static class QueryStats {
