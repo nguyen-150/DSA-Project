@@ -1,9 +1,0 @@
-{
-  "schema_version": 1,
-  "boxes": [
-    {"id": 1, "min": [0, 0, 0], "max": [2, 2, 2]},
-    {"id": 2, "min": [4, 0.5, -1], "max": [6, 2.5, 1]}
-  ],
-  "ray": {"origin": [-3, 1, 1], "dir": [1, 0, 0]},
-  "result": {"hit_id": 1, "t": 3.0, "tested_box_ids": [1], "skipped_box_ids": [2]}
-}

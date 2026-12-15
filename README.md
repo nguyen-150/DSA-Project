@@ -1,83 +1,86 @@
 # B13: Fast Object Picking in 3D Scenes
 
-DSA course project (Track B: Algorithms Behind Real Systems).
-Java Core computes ray picking (brute-force oracle and BVH); Godot 4 renders the results from JSON files.
+Ray picking over many 3D objects (approximated by axis-aligned bounding boxes, AABB).
+A ray is shot into the scene and the first box it hits is returned. Two methods are
+compared: a brute-force scan (the oracle, O(N)) and a BVH (bounding volume hierarchy)
+with front-to-back traversal and dynamic updates (add / move / remove, refit / rebuild).
 
-## Structure
-- java-core/: Java implementation (Member 1)
-- godot-client/: Godot 4 visualization (Member 2)
-- shared-data/: JSON files exchanged between the two
-- benchmark-results/: benchmark CSV files and charts
-- report/: technical report
+The project is split into two programs that talk only through JSON files:
+
+- **Java Core** computes the picking results and writes JSON.
+- **Godot 4 client** reads the JSON and renders the scene, the ray and the statistics.
+  It never computes picking itself, which is what lets us check the Java results visually.
+
+## Repository layout
+
+| Folder | Content |
+|---|---|
+| `java-core/` | Java sources: oracle (`BruteForcePicker`), `BVHPicker`, JSON export, scenario and benchmark runners |
+| `godot-client/` | Godot 4 project (open `project.godot`) |
+| `shared-data/` | JSON written by Java and read by Godot (`scenarios/<name>/step_N/`) |
+| `benchmark-results/` | CSV benchmark results (1k to 100k boxes) and charts |
+| `report/` | Report drafts and screenshots |
 
 ## Requirements
-- JDK: 17 or newer (developed and verified with OpenJDK 21; the code uses `switch` arrow-syntax, Java 14+)
-- Godot: 4.x (the Godot client was built with 4.6.3)
-- Python 3 with `pandas`, `numpy`, `matplotlib` (only for `plot_benchmarks.py`)
 
-## How to run
-1. **Compile Java Core**
-   ```bash
-   cd java-core
-   javac -d out *.java
-   ```
+- **Godot 4.6.3 stable** (the project was created with the .NET edition; no C# code is used).
+- **JDK 17 or newer** (the code uses language features from Java 14+).
 
-2. **Run the edge-case unit tests (`EdgeCaseTests`)**
-   ```bash
-   java -cp out EdgeCaseTests
-   ```
-   Six edge-case groups (miss, tie-break, axis-parallel ray outside the slab, axis-parallel ray lying exactly on a box face,
-   origin inside/on a box, `tMax` cut-off / box behind the origin), each checked against hard-coded expected values on
-   `BruteForcePicker` and on the BVH (median and SAH builds, traced and fast queries). Exits with code 1 on any failure.
+## Run the Godot viewer
 
-3. **Run Correctness & Oracle Verification (`Main`)**
-   ```bash
-   java -cp out Main
-   ```
-   Runs randomized fuzz tests against `BruteForcePicker`, face-grazing ray fuzz (2,000 rays per build strategy), and the
-   acceptance dynamic check (500 boxes, 200 `add` / `move` / `remove` operations, 20 rays checked after every operation).
+1. Open `godot-client/project.godot` with Godot.
+2. Press **F5**.
 
-4. **Generate Step-Based Scenarios for Godot (`ScenarioRunner`)**
-   ```bash
-   java -cp out ScenarioRunner
-   ```
-   Exports static and multi-step dynamic scenes (`step_1`, `step_2`, ...) into `shared-data/scenarios/` with ray hit/miss results (`t: null` on miss) and traversal/culling metrics. It also calls `EdgeCaseRunner`, which writes `edge_miss`, `edge_tie_break`, `edge_axis_parallel` and `edge_origin_inside` (run `java -cp out EdgeCaseRunner` to export only these).
+Controls:
 
-5. **Run Performance Benchmarks (`BenchmarkRunner`)**
-   ```bash
-   java -cp out BenchmarkRunner
-   ```
-   Writes four CSV files to `benchmark-results/` (about one minute):
-   - `bvh_vs_oracle.csv`: static queries, `1,000` to `100,000` boxes (`BruteForceOracle`, `BruteForce_Fast`, `BVH_FrontToBack`, `BVH_FrontToBack_Fast`).
-   - `dynamic_refit_vs_rebuild.csv`: `RefitOnly`, `FullRebuild`, `RefitInflation2x` (refit + rebuild only when a parent box inflates 2x), with `tree_cost` and `rebuilds`.
-   - `memory_usage.csv`: build time, retained heap (scene and BVH), peak heap, node count, depth, SAH `tree_cost` for the `MEDIAN` and `SAH` builds.
-   - `distributions_worst_case.csv`: uniform, clustered, grid with face-grazing rays, nested overlap, coplanar ties (true worst case), all-miss rays.
+| Input | Action |
+|---|---|
+| Left mouse drag | Orbit the camera |
+| Mouse wheel | Zoom |
+| `T` | Top-down 2D view |
+| `Esc` | Back to the 3D view |
+| Scenario dropdown | Choose a scenario |
+| Back / Next step / Reset | Move through the steps of a scenario |
 
-6. **Generate Benchmark Charts (`plot_benchmarks.py`)**
-   ```bash
-   python3 plot_benchmarks.py
-   ```
-   Reads the CSV files in `benchmark-results/`, writes the PNG charts to `benchmark-results/charts/` and copies them to `report/images/`.
+Colors: green = hit box, orange = tested but missed, gray = culled by the BVH.
+The yellow line is the ray, the white dot is its origin, the red dot is the hit point.
 
----
+The viewer reads `shared-data/scenarios/<name>/step_N/`. To show a new scenario,
+add its folder name to `SCENARIOS` in `godot-client/scripts/DemoController.gd`.
 
-## Measurement methodology (fairness notes)
+## Run the Java core
 
-- `BruteForceOracle` and `BVH_FrontToBack` build id lists for visualisation (the BVH one also builds the full `skipped_box_ids` list in O(N)). That bookkeeping is part of their timing, so they are **not** a fair pair.
-- The fair comparison is `BruteForce_Fast` vs `BVH_FrontToBack_Fast`: both skip all bookkeeping and use the same tie-break rule, and all runs include a JIT warm-up phase. Quote speed-ups from this pair; the traced rows are for the visualiser data.
-- Brute force and BVH share one tie tolerance, `BruteForcePicker.TIE_EPS = 1e-6`.
-- Memory: `scene_mb` and `bvh_mb` are retained heap measured after forced GC (they carry a few hundred KB of noise at 1k boxes); `peak_heap_mb` sums the peak of every heap pool, so it is an upper bound.
-- `coplanar_ties` is the true worst case: every box has the same front face, so every box hits at the same `t` and nothing can be culled. The BVH then tests all N boxes and is slower than brute force by its traversal overhead.
+From the `java-core/` folder:
 
----
+```bash
+javac *.java
+java ScenarioRunner    # checks against the oracle, exports shared-data/scenarios
+java BenchmarkRunner   # writes CSV files into benchmark-results/
+```
 
-## Key Benchmark Highlights
+Run these commands from inside `java-core/` because output paths are relative (`../shared-data`).
 
-> The figures below were measured before `BruteForce_Fast` existed, so the speed-ups are against the traced baselines. After re-running `BenchmarkRunner`, quote the `BruteForce_Fast` vs `BVH_FrontToBack_Fast` numbers instead.
+## JSON format
 
-- **100% Oracle Accuracy (`oracle_match_rate = 1.0`):** Every BVH query and dynamic update configuration matches the exact hit object and ray parameter $t$ of `BruteForceOracle`.
-- **Static Ray-Picking (`100,000` boxes):**
-  - `BVH_FrontToBack_Fast` (`pickFast`) averages **$0.0070\text{ ms}$** ($P_{95} = 0.0161\text{ ms}$), achieving a **~110.7x** speedup over `BruteForceOracle` ($0.7804\text{ ms}$) and **~196.8x** speedup over traced traversal ($1.3872\text{ ms}$).
-  - Spatial culling limits primitive intersection tests to an average of **$6.82\text{–}9.35$ boxes per ray** regardless of scene scale (`1k` to `100k`).
-- **Dynamic Scene Updates (`100,000` boxes):**
-  - `RefitOnly` updates bounding volumes in **$0.0015\text{ ms}$** on average compared to **$251.83\text{ ms}$** for `FullRebuild` (**~167,889x** faster), highlighting the trade-off between update latency and tree quality.
+Each step folder contains two files.
+
+`scene_state.json`: `scene_id`, `boxes` (`id`, `min [x,y,z]`, `max [x,y,z]`),
+`ray` (`origin`, `direction` (unit vector), `t_max`).
+
+`ray_result.json`: `algorithm`, `hit_id` and `t` (both `null` on a miss), `tested_nodes`,
+`tested_primitives`, `culled_boxes`, `tested_box_ids`, `skipped_box_ids`, `query_time_ms`, `oracle_match`.
+
+Coordinates are Y-up and right-handed (same as Godot). Numbers use a dot as decimal separator.
+
+## Scenarios
+
+| Scenario | What it shows |
+|---|---|
+| `ab_t2_t5` | Three boxes; the ray hits box A at t = 2 |
+| `dynamic_move_box_a` | Step 1: hit A at t = 2. Step 2: A is moved away, the ray hits B at t = 5 |
+| `occluded_cluster_50` | 50 boxes; a front box hides the rest, 47 boxes are culled by the BVH |
+
+## Known limitations
+
+- The viewer is tested in the Godot editor on Windows. Mac and exported builds are not tested yet.
+- The viewer replays results computed in advance by Java; it does not run Java.
