@@ -1,4 +1,5 @@
 import os
+import shutil
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -18,13 +19,16 @@ def plot_static_benchmark(df_stat, out_path):
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 4.8), dpi=300)
     algos = [
-        ("BruteForceOracle", "o", "#E06C75", "BruteForceOracle"),
+        ("BruteForceOracle", "o", "#E06C75", "BruteForceOracle (traced, +O(N) ghi vết)"),
+        ("BruteForce_Fast", "D", "#B5495B", "BruteForce_Fast (đường cơ sở công bằng)"),
         ("BVH_FrontToBack", "s", "#E5C07B", "BVH_FrontToBack (traced)"),
         ("BVH_FrontToBack_Fast", "^", "#2A9D8F", "BVH_FrontToBack_Fast"),
     ]
 
     for algo, marker, color, label in algos:
         sub = df_stat[df_stat["algorithm"] == algo].sort_values("box_count")
+        if sub.empty:
+            continue   # CSV cũ chưa có BruteForce_Fast
         ax1.plot(x, sub["avg_ms"], marker=marker, linewidth=2.2, markersize=7, color=color, label=label)
         ax2.plot(x, sub["p95_ms"], marker=marker, linewidth=2.2, markersize=7, color=color, label=label)
 
@@ -146,16 +150,92 @@ def plot_culling_primitives(df_stat, out_path):
     plt.close()
 
 
+def plot_distributions(df, out_path, box_count=100000):
+    sub = df[df["box_count"] == box_count]
+    dists = list(dict.fromkeys(sub["distribution"]))
+    algos = [
+        ("BruteForce_Fast", "#E06C75"),
+        ("BVH_Median_Fast", "#2A9D8F"),
+        ("BVH_SAH_Fast", "#3D5A80"),
+    ]
+    x = np.arange(len(dists))
+    width = 0.26
+
+    fig, ax = plt.subplots(figsize=(11, 4.8), dpi=300)
+    for i, (algo, color) in enumerate(algos):
+        vals = [sub[(sub["distribution"] == d) & (sub["algorithm"] == algo)]["avg_ms"].iloc[0] for d in dists]
+        ax.bar(x + (i - 1) * width, vals, width, label=algo, color=color)
+
+    ax.set_yscale("log")
+    ax.set_xticks(x)
+    ax.set_xticklabels(dists, fontsize=9.5)
+    ax.set_xlabel("Scene distribution", fontsize=10.5, fontweight="bold")
+    ax.set_ylabel("Average query time (ms - log scale)", fontsize=10.5, fontweight="bold")
+    ax.set_title(f"Distributions and worst case ({box_count // 1000}k boxes)", fontsize=12.5, fontweight="bold", pad=12)
+    ax.grid(True, axis="y", which="both", linestyle="--", linewidth=0.5, alpha=0.6)
+    ax.set_ylim(top=ax.get_ylim()[1] * 8)
+    ax.legend(frameon=True, facecolor="white", edgecolor="#DDDDDD", fontsize=9.5, loc="upper center", ncol=3)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300)
+    plt.close()
+
+
+def plot_memory_build(df, out_path):
+    boxes = sorted(df["box_count"].unique())
+    labels = format_box_labels(boxes)
+    x = np.arange(len(boxes))
+    width = 0.34
+    colors = {"MEDIAN": "#2A9D8F", "SAH": "#3D5A80"}
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 4.8), dpi=300)
+    for i, strat in enumerate(["MEDIAN", "SAH"]):
+        sub = df[df["strategy"] == strat].sort_values("box_count")
+        ax1.bar(x + (i - 0.5) * width, sub["peak_heap_mb"], width, label=f"{strat} (peak heap)", color=colors[strat])
+        ax2.bar(x + (i - 0.5) * width, sub["build_ms"], width, label=strat, color=colors[strat])
+
+    for ax, title, ylabel in [
+        (ax1, "Peak heap during build + 200 queries", "MB (upper bound)"),
+        (ax2, "BVH build time", "ms (log scale)"),
+    ]:
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels)
+        ax.set_xlabel("Scene Box Count", fontsize=10, fontweight="bold")
+        ax.set_ylabel(ylabel, fontsize=10, fontweight="bold")
+        ax.set_title(title, fontsize=11.5, fontweight="bold", pad=10)
+        ax.grid(True, axis="y", which="both", linestyle="--", linewidth=0.5, alpha=0.6)
+        ax.legend(frameon=True, facecolor="white", edgecolor="#DDDDDD", fontsize=9)
+    ax2.set_yscale("log")
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300)
+    plt.close()
+
+
+def export(fig_fn, data, name, charts_dir, images_dir):
+    """Lưu vào benchmark-results/charts/ và sao chép sang report/images/ để báo cáo dùng."""
+    out = os.path.join(charts_dir, name)
+    fig_fn(data, out)
+    if os.path.isdir(images_dir):
+        shutil.copyfile(out, os.path.join(images_dir, name))
+    print("  exported", name)
+
+
 if __name__ == "__main__":
     base_dir = os.path.dirname(os.path.abspath(__file__))
     results_dir = os.path.join(base_dir, "..", "benchmark-results")
-    static_csv = os.path.join(results_dir, "bvh_vs_oracle.csv")
-    dynamic_csv = os.path.join(results_dir, "dynamic_refit_vs_rebuild.csv")
+    charts_dir = os.path.join(results_dir, "charts")
+    images_dir = os.path.join(base_dir, "..", "report", "images")
+    os.makedirs(charts_dir, exist_ok=True)
 
-    df_stat = pd.read_csv(static_csv)
-    df_dyn = pd.read_csv(dynamic_csv)
+    df_stat = pd.read_csv(os.path.join(results_dir, "bvh_vs_oracle.csv"))
+    df_dyn = pd.read_csv(os.path.join(results_dir, "dynamic_refit_vs_rebuild.csv"))
+    print("Exporting charts to benchmark-results/charts/ and report/images/")
+    export(plot_static_benchmark, df_stat, "chart_bvh_vs_oracle.png", charts_dir, images_dir)
+    export(plot_dynamic_benchmark, df_dyn, "chart_dynamic_refit_vs_rebuild.png", charts_dir, images_dir)
+    export(plot_culling_primitives, df_stat, "chart_culling_primitives.png", charts_dir, images_dir)
 
-    plot_static_benchmark(df_stat, os.path.join(results_dir, "chart_bvh_vs_oracle.png"))
-    plot_dynamic_benchmark(df_dyn, os.path.join(results_dir, "chart_dynamic_refit_vs_rebuild.png"))
-    plot_culling_primitives(df_stat, os.path.join(results_dir, "chart_culling_primitives.png"))
-    print("Exported all benchmark charts to benchmark-results/")
+    dist_csv = os.path.join(results_dir, "distributions_worst_case.csv")
+    if os.path.exists(dist_csv):
+        export(plot_distributions, pd.read_csv(dist_csv), "chart_distributions_worst_case.png", charts_dir, images_dir)
+    mem_csv = os.path.join(results_dir, "memory_usage.csv")
+    if os.path.exists(mem_csv):
+        export(plot_memory_build, pd.read_csv(mem_csv), "chart_memory_build.png", charts_dir, images_dir)

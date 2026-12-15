@@ -21,6 +21,7 @@ public class ScenarioRunner {
         exportScenarioAb(sharedDir, scenariosDir, oracle);
         exportScenarioOccludedCluster(scenariosDir, oracle);
         exportScenarioDynamicMove(scenariosDir, oracle);
+        EdgeCaseRunner.exportAll(scenariosDir, oracle);   // edge_miss, edge_tie_break, edge_axis_parallel, edge_origin_inside
 
         System.out.println("All scenarios and checks completed. Output dir: " + scenariosDir.toAbsolutePath());
     }
