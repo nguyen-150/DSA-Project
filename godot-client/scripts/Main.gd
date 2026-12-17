@@ -71,7 +71,7 @@ func show_step(data: Dictionary):
 	var length := float(ray.get("t_max", 50.0))
 	if result["hit_id"] != null and result["t"] != null:
 		length = float(result["t"])
-	_add_ray(origin, dir, length)
+	_add_ray(origin, dir, maxf(length, 0.05))
 	bounds_min = bounds_min.min(origin)
 	bounds_max = bounds_max.max(origin)
 	_fit_cam2d(bounds_min, bounds_max)
