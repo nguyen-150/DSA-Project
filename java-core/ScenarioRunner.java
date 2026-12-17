@@ -1,10 +1,11 @@
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Random;
-
 public class ScenarioRunner {
     private static final double EPS = 1e-5;
 
@@ -22,7 +23,8 @@ public class ScenarioRunner {
         exportScenarioOccludedCluster(scenariosDir, oracle);
         exportScenarioDynamicMove(scenariosDir, oracle);
         EdgeCaseRunner.exportAll(scenariosDir, oracle);   // edge_miss, edge_tie_break, edge_axis_parallel, edge_origin_inside
-
+        List<AABB> maze = generateMaze(6, 6, 42L);
+        exportMazeSweep(scenariosDir, oracle, maze, 1.0, 1.0, 16);
         System.out.println("All scenarios and checks completed. Output dir: " + scenariosDir.toAbsolutePath());
     }
 
@@ -211,4 +213,79 @@ public class ScenarioRunner {
         }
         return list;
     }
+
+private static void exportMazeSweep(Path scenariosDir, BruteForcePicker oracle,
+                                    List<AABB> walls, double cx, double cz, int rayCount) throws IOException {
+    BVHPicker bvh = new BVHPicker(walls, 32);
+    double tMax = 50.0;
+    for (int i = 0; i < rayCount; i++) {
+        double a = 2.0 * Math.PI * i / rayCount;
+        Ray ray = new Ray(cx, 0.5, cz, Math.cos(a), 0.0, Math.sin(a));   // tia nằm ngang trên mặt phẳng X-Z
+        PickingResult res = bvh.pick(ray, tMax, oracle);
+        if (!res.oracleMatch) {
+            throw new AssertionError("Maze sweep step " + (i + 1) + " does not match oracle");
+        }
+        JsonIO.writeStep(scenariosDir.resolve("maze_sweep/step_" + (i + 1)), "maze_sweep", walls, ray, tMax, res);
+    }
+}
+/** Mê cung cols x rows ô, mỗi ô cạnh 2.0, tường dày 0.2, cao 1.0. Cùng seed -> cùng mê cung. */
+static List<AABB> generateMaze(int cols, int rows, long seed) {
+    final double cell = 2.0, th = 0.2, h = 1.0;
+    Random rng = new Random(seed);
+    boolean[][] seen = new boolean[cols][rows];
+    boolean[][] openE = new boolean[cols][rows];   // thông giữa (c,r) và (c+1,r)
+    boolean[][] openS = new boolean[cols][rows];   // thông giữa (c,r) và (c,r+1)
+
+    Deque<int[]> stack = new ArrayDeque<>();
+    stack.push(new int[]{0, 0});
+    seen[0][0] = true;
+    int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    while (!stack.isEmpty()) {
+        int[] cur = stack.peek();
+        List<int[]> next = new ArrayList<>();
+        for (int[] d : dirs) {
+            int nc = cur[0] + d[0], nr = cur[1] + d[1];
+            if (nc >= 0 && nc < cols && nr >= 0 && nr < rows && !seen[nc][nr]) {
+                next.add(new int[]{nc, nr, d[0], d[1]});
+            }
+        }
+        if (next.isEmpty()) {
+            stack.pop();
+            continue;
+        }
+        int[] n = next.get(rng.nextInt(next.size()));
+        if (n[2] == 1) openE[cur[0]][cur[1]] = true;
+        if (n[2] == -1) openE[n[0]][n[1]] = true;
+        if (n[3] == 1) openS[cur[0]][cur[1]] = true;
+        if (n[3] == -1) openS[n[0]][n[1]] = true;
+        seen[n[0]][n[1]] = true;
+        stack.push(new int[]{n[0], n[1]});
+    }
+
+    List<AABB> walls = new ArrayList<>();
+    int id = 0;
+    // tường dọc (song song trục Z) tại x = c * cell, c = 0..cols
+    for (int c = 0; c <= cols; c++) {
+        for (int r = 0; r < rows; r++) {
+            boolean border = (c == 0 || c == cols);
+            if (border || !openE[c - 1][r]) {
+                double x = c * cell;
+                walls.add(new AABB(String.format("wall_%05d", id++),
+                        x - th / 2, 0.0, r * cell - th / 2, x + th / 2, h, (r + 1) * cell + th / 2));
+            }
+        }
+    }
+    // tường ngang (song song trục X) tại z = r * cell, r = 0..rows
+    for (int r = 0; r <= rows; r++) {
+        for (int c = 0; c < cols; c++) {
+            boolean border = (r == 0 || r == rows);
+            if (border || !openS[c][r - 1]) {
+                double z = r * cell;
+                walls.add(new AABB(String.format("wall_%05d", id++),
+                        c * cell - th / 2, 0.0, z - th / 2, (c + 1) * cell + th / 2, h, z + th / 2));
+            }
+        }
+    }
+    return walls;
+}
 }
