@@ -1,4 +1,3 @@
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -32,9 +31,7 @@ public class Main {
         PickingResult afterRemove = bvh.pick(ray, tMax, oracle);
         System.out.println("After removing box_A -> Hit: " + afterRemove.hitId + " at t=" + afterRemove.t);
 
-        Path sharedDir = Path.of("../shared-data");
-        JsonIO.writeSceneState(sharedDir.resolve("scene_state.json"), "demo_ab_t2_t5", bvh.getBoxes(), ray, tMax);
-        JsonIO.writeRayResult(sharedDir.resolve("ray_result.json"), afterRemove);
+
     }
 
     private static void runFuzzCheck(BVHPicker bvh, BruteForcePicker oracle, int trials) {
