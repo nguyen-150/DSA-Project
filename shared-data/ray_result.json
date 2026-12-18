@@ -1,12 +1,12 @@
 {
   "algorithm": "BVH_FrontToBack",
-  "hit_id": "box_A",
-  "t": 2.000000,
+  "hit_id": "box_B",
+  "t": 5.000000,
   "tested_nodes": 1,
-  "tested_primitives": 3,
+  "tested_primitives": 2,
   "culled_boxes": 0,
-  "tested_box_ids": ["box_A", "box_B", "box_C"],
+  "tested_box_ids": ["box_B", "box_C"],
   "skipped_box_ids": [],
-  "query_time_ms": 0.000791,
+  "query_time_ms": 0.000833,
   "oracle_match": true
 }
