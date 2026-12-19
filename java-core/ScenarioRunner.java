@@ -25,6 +25,7 @@ public class ScenarioRunner {
         EdgeCaseRunner.exportAll(scenariosDir, oracle);   // edge_miss, edge_tie_break, edge_axis_parallel, edge_origin_inside
         List<AABB> maze = generateMaze(6, 6, 42L);
         exportMazeSweep(scenariosDir, oracle, maze, 1.0, 1.0, 16);
+        LidarRunner.exportAll(scenariosDir, oracle);      // lidar_robot: robot lidar đi trong mê cung
         System.out.println("All scenarios and checks completed. Output dir: " + scenariosDir.toAbsolutePath());
     }
 

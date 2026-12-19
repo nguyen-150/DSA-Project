@@ -21,11 +21,17 @@ public class BenchmarkRunner {
         Path resultsDir = resolveResultsDir();
         Files.createDirectories(resultsDir);
 
+        if (args.length > 0 && args[0].equals("lidar")) {   // chỉ chạy benchmark lidar, không ghi đè CSV khác
+            runLidarThroughputBenchmark(resultsDir.resolve("lidar_throughput.csv"));
+            return;
+        }
+
         BruteForcePicker oracle = new BruteForcePicker();
         runStaticQueryBenchmark(resultsDir.resolve("bvh_vs_oracle.csv"), oracle);
         runDynamicUpdateBenchmark(resultsDir.resolve("dynamic_refit_vs_rebuild.csv"), oracle);
         runMemoryBenchmark(resultsDir.resolve("memory_usage.csv"));
         runDistributionBenchmark(resultsDir.resolve("distributions_worst_case.csv"), oracle);
+        runLidarThroughputBenchmark(resultsDir.resolve("lidar_throughput.csv"));
     }
 
     private static void runStaticQueryBenchmark(Path csvPath, BruteForcePicker oracle) throws IOException {
@@ -532,6 +538,160 @@ if (warm.size() != 2000) throw new IllegalStateException();
             }
         }
         return new QueryStats(average(times), (double) prims / rays.length, (double) matches / rays.length);
+    }
+
+    // ------------------------------------------------------------------ J6: thông lượng chùm tia lidar
+
+    private static final int[] LIDAR_ROBOTS = {1, 10, 50};
+    private static final int[] LIDAR_MOVING_OBSTACLES = {1, 10, 50};
+    private static final int LIDAR_DYNAMIC_ROBOTS = 10;
+    private static final int LIDAR_WARMUP_FRAMES = 3;
+    private static final int LIDAR_MIN_FRAMES = 3;
+    private static final long LIDAR_MIN_NS = 300_000_000L;   // đo tối thiểu ~0.3 s cho mỗi cấu hình
+    private static final double LIDAR_T_MAX = LidarScanner.T_MAX;
+
+    /** Mỗi robot: vị trí cố định trong cảnh, heading xoay thêm 7 độ mỗi khung hình. */
+    private static double[][] lidarRobots(int count, long seed) {
+        Random rng = new Random(seed);
+        double[][] r = new double[count][3];   // x, z, heading
+        for (int i = 0; i < count; i++) {
+            r[i][0] = (rng.nextDouble() - 0.5) * 60.0;
+            r[i][1] = (rng.nextDouble() - 0.5) * 40.0;
+            r[i][2] = rng.nextDouble() * 360.0;
+        }
+        return r;
+    }
+
+    private static double lidarFrameBvh(BVHPicker bvh, double[][] robots, int frame, double[] out) {
+        double sum = 0.0;
+        for (double[] rb : robots) {
+            LidarScanner.scanFast(bvh, rb[0], rb[1], rb[2] + 7.0 * frame, LIDAR_T_MAX, out);
+            for (double v : out) sum += v;
+        }
+        return sum;
+    }
+
+    private static double lidarFrameBrute(BruteForcePicker bf, List<AABB> boxes, double[][] robots, int frame, double[] out) {
+        double sum = 0.0;
+        for (double[] rb : robots) {
+            LidarScanner.scanFastBrute(bf, boxes, rb[0], rb[1], rb[2] + 7.0 * frame, LIDAR_T_MAX, out);
+            for (double v : out) sum += v;
+        }
+        return sum;
+    }
+
+    private static void lidarRow(StringBuilder csv, String mode, int n, int robots, int moving, String algo,
+                                 int frames, long totalNs, long updateNs) {
+        int raysPerFrame = robots * LidarScanner.RAYS;
+        double avgFrameMs = totalNs / 1e6 / frames;
+        double raysPerSec = (double) raysPerFrame * frames / (totalNs / 1e9);
+        double avgUpdateMs = updateNs / 1e6 / frames;
+        csv.append(String.format(Locale.US, "%s,%d,%d,%d,%s,%d,%d,%.6f,%.1f,%.6f%n",
+                mode, n, robots, moving, algo, frames, raysPerFrame, avgFrameMs, raysPerSec, avgUpdateMs));
+        System.out.printf(Locale.US, "%-8s | %7d boxes | R=%-3d M=%-3d | %-22s | %12.0f rays/s | frame %.3f ms (update %.3f ms)%n",
+                mode, n, robots, moving, algo, raysPerSec, avgFrameMs, avgUpdateMs);
+    }
+
+    private static void runLidarThroughputBenchmark(Path csvPath) throws IOException {
+        StringBuilder csv = new StringBuilder();
+        csv.append("mode,box_count,robots,moving_obstacles,algorithm,frames,rays_per_frame,avg_frame_ms,rays_per_sec,avg_update_ms\n");
+        double[] out = new double[LidarScanner.RAYS];
+        BruteForcePicker bf = new BruteForcePicker();
+
+        System.out.println("=== LIDAR BEAM THROUGHPUT BENCHMARK (72 rays per robot) ===");
+
+        // --- tĩnh: BruteForce_Fast vs BVH_FrontToBack_Fast
+        for (int n : SCENE_SIZES) {
+            List<AABB> boxes = generateScene(n, 2026L + n);
+            BVHPicker bvh = new BVHPicker(boxes, 32);
+            for (int rc : LIDAR_ROBOTS) {
+                double[][] robots = lidarRobots(rc, 5000L + n + rc);
+
+                for (int f = 0; f < LIDAR_WARMUP_FRAMES; f++) {
+                    lidarFrameBrute(bf, boxes, robots, f, out);
+                    lidarFrameBvh(bvh, robots, f, out);
+                }
+
+                int frames = 0;
+                long total = 0;
+                double bfSum = 0.0;
+                while (frames < LIDAR_MIN_FRAMES || total < LIDAR_MIN_NS) {
+                    long t0 = System.nanoTime();
+                    bfSum = lidarFrameBrute(bf, boxes, robots, frames, out);
+                    total += System.nanoTime() - t0;
+                    frames++;
+                    if (frames >= 50) break;
+                }
+                lidarRow(csv, "static", n, rc, 0, "BruteForce_Fast", frames, total, 0L);
+
+                frames = 0;
+                total = 0;
+                double bvhSum = 0.0;
+                while (frames < LIDAR_MIN_FRAMES || total < LIDAR_MIN_NS) {
+                    long t0 = System.nanoTime();
+                    bvhSum = lidarFrameBvh(bvh, robots, frames, out);
+                    total += System.nanoTime() - t0;
+                    frames++;
+                    if (frames >= 2000) break;
+                }
+                lidarRow(csv, "static", n, rc, 0, "BVH_FrontToBack_Fast", frames, total, 0L);
+
+                // hai thuật toán phải cho cùng tổng khoảng cách trên cùng một khung hình
+                double a = lidarFrameBrute(bf, boxes, robots, 0, out);
+                double b = lidarFrameBvh(bvh, robots, 0, out);
+                if (Math.abs(a - b) > 1e-3) {
+                    throw new AssertionError("Lidar benchmark mismatch n=" + n + " R=" + rc + ": brute=" + a + " bvh=" + b);
+                }
+            }
+        }
+
+        // --- động: M vật cản di chuyển mỗi khung hình rồi quét; so refit và rebuild
+        for (int n : SCENE_SIZES) {
+            List<AABB> boxes = generateScene(n, 2026L + n);
+            double[][] robots = lidarRobots(LIDAR_DYNAMIC_ROBOTS, 7000L + n);
+            for (int m : LIDAR_MOVING_OBSTACLES) {
+                String[] algos = {"BVH_Refit", "BVH_Rebuild"};
+                int[] thresholds = {Integer.MAX_VALUE, 1};   // refit: không bao giờ rebuild; rebuild: mỗi lần moveBox
+                for (int k = 0; k < 2; k++) {
+                    BVHPicker bvh = new BVHPicker(boxes, thresholds[k]);
+                    Random rng = new Random(31L * n + m);
+                    List<AABB> movers = new ArrayList<>(boxes.subList(0, m));
+                    double[][] vel = new double[m][3];
+                    for (int i = 0; i < m; i++) {
+                        vel[i][0] = (rng.nextDouble() - 0.5) * 0.6;
+                        vel[i][1] = (rng.nextDouble() - 0.5) * 0.6;
+                        vel[i][2] = (rng.nextDouble() - 0.5) * 0.6;
+                    }
+
+                    long totalNs = 0, updateNs = 0;
+                    int measured = 0;
+                    for (int f = 0; f < 10_000; f++) {
+                        long t0 = System.nanoTime();
+                        for (int i = 0; i < m; i++) {
+                            AABB o = movers.get(i);
+                            double dx = vel[i][0], dy = vel[i][1], dz = vel[i][2];
+                            AABB moved = new AABB(o.id, o.minX + dx, o.minY + dy, o.minZ + dz,
+                                    o.maxX + dx, o.maxY + dy, o.maxZ + dz);
+                            movers.set(i, moved);
+                            bvh.moveBox(moved.id, moved.minX, moved.minY, moved.minZ, moved.maxX, moved.maxY, moved.maxZ);
+                        }
+                        long t1 = System.nanoTime();
+                        lidarFrameBvh(bvh, robots, f, out);
+                        long t2 = System.nanoTime();
+                        if (f >= LIDAR_WARMUP_FRAMES) {
+                            updateNs += t1 - t0;
+                            totalNs += t2 - t0;
+                            measured++;
+                            if (measured >= LIDAR_MIN_FRAMES && totalNs >= LIDAR_MIN_NS) break;
+                        }
+                    }
+                    lidarRow(csv, "dynamic", n, LIDAR_DYNAMIC_ROBOTS, m, algos[k], measured, totalNs, updateNs);
+                }
+            }
+        }
+
+        Files.writeString(csvPath, csv.toString(), StandardCharsets.UTF_8);
+        System.out.println("Saved lidar throughput CSV report to: " + csvPath.toAbsolutePath());
     }
 
     private static boolean sameHit(PickingResult a, PickingResult b) {

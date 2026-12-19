@@ -4,6 +4,8 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 
+LIDAR_DYN_ROBOTS = 10   # khớp LIDAR_DYNAMIC_ROBOTS trong BenchmarkRunner.java
+
 plt.rcParams["axes.edgecolor"] = "#CCCCCC"
 plt.rcParams["axes.linewidth"] = 0.8
 
@@ -210,6 +212,68 @@ def plot_memory_build(df, out_path):
     plt.close()
 
 
+def format_rate(v):
+    if v >= 1e6:
+        return f"{v / 1e6:.1f}M"
+    if v >= 1e3:
+        return f"{v / 1e3:.0f}k"
+    return f"{v:.0f}"
+
+
+def plot_lidar_throughput(df, out_path, robots=10, moving=10):
+    """Thông lượng chùm tia lidar (72 tia/robot): trái = tĩnh (BruteForce_Fast vs BVH), phải = động (refit vs rebuild)."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 4.8), dpi=300)
+    width = 0.34
+
+    static = df[(df["mode"] == "static") & (df["robots"] == robots)]
+    boxes = sorted(static["box_count"].unique())
+    labels = format_box_labels(boxes)
+    x = np.arange(len(boxes))
+    for i, (algo, color, label) in enumerate([
+        ("BruteForce_Fast", "#E06C75", "BruteForce_Fast"),
+        ("BVH_FrontToBack_Fast", "#2A9D8F", "BVH_FrontToBack_Fast"),
+    ]):
+        sub = static[static["algorithm"] == algo].sort_values("box_count")
+        rects = ax1.bar(x + (i - 0.5) * width, sub["rays_per_sec"], width, label=label, color=color)
+        for rect in rects:
+            h = rect.get_height()
+            ax1.annotate(format_rate(h), xy=(rect.get_x() + rect.get_width() / 2, h), xytext=(0, 4),
+                         textcoords="offset points", ha="center", va="bottom", fontsize=8.5,
+                         fontweight="bold", color=color)
+    ax1.set_title(f"Lidar throughput, static scene ({robots} robots x 72 rays)", fontsize=11.5, fontweight="bold", pad=10)
+
+    dyn = df[(df["mode"] == "dynamic") & (df["moving_obstacles"] == moving)]
+    boxes_d = sorted(dyn["box_count"].unique())
+    labels_d = format_box_labels(boxes_d)
+    xd = np.arange(len(boxes_d))
+    for i, (algo, color, label) in enumerate([
+        ("BVH_Rebuild", "#3D5A80", "Rebuild every move"),
+        ("BVH_Refit", "#2A9D8F", "Refit only"),
+    ]):
+        sub = dyn[dyn["algorithm"] == algo].sort_values("box_count")
+        rects = ax2.bar(xd + (i - 0.5) * width, sub["rays_per_sec"], width, label=label, color=color)
+        for rect in rects:
+            h = rect.get_height()
+            ax2.annotate(format_rate(h), xy=(rect.get_x() + rect.get_width() / 2, h), xytext=(0, 4),
+                         textcoords="offset points", ha="center", va="bottom", fontsize=8.5,
+                         fontweight="bold", color=color)
+    ax2.set_title(f"With {moving} moving obstacles per frame ({LIDAR_DYN_ROBOTS} robots)", fontsize=11.5, fontweight="bold", pad=10)
+
+    for ax, xs, lbs in [(ax1, x, labels), (ax2, xd, labels_d)]:
+        ax.set_yscale("log")
+        ax.set_xticks(xs)
+        ax.set_xticklabels(lbs, fontsize=10)
+        ax.set_xlabel("Scene Box Count", fontsize=10, fontweight="bold")
+        ax.set_ylabel("Rays per second (log scale)", fontsize=10, fontweight="bold")
+        ax.grid(True, axis="y", which="both", linestyle="--", linewidth=0.5, alpha=0.6)
+        ax.set_ylim(top=ax.get_ylim()[1] * 4)
+        ax.legend(frameon=True, facecolor="white", edgecolor="#DDDDDD", fontsize=9, loc="upper right")
+
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300)
+    plt.close()
+
+
 def export(fig_fn, data, name, charts_dir, images_dir):
     """Lưu vào benchmark-results/charts/ và sao chép sang report/images/ để báo cáo dùng."""
     out = os.path.join(charts_dir, name)
@@ -239,3 +303,6 @@ if __name__ == "__main__":
     mem_csv = os.path.join(results_dir, "memory_usage.csv")
     if os.path.exists(mem_csv):
         export(plot_memory_build, pd.read_csv(mem_csv), "chart_memory_build.png", charts_dir, images_dir)
+    lidar_csv = os.path.join(results_dir, "lidar_throughput.csv")
+    if os.path.exists(lidar_csv):
+        export(plot_lidar_throughput, pd.read_csv(lidar_csv), "chart_lidar_throughput.png", charts_dir, images_dir)
