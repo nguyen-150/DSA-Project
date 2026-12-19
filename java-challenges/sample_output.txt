@@ -1,0 +1,133 @@
+
+==================================================================
+ CHALLENGE 1 (BUG): tie-break removed from the BVH
+==================================================================
+order B,A:
+   oracle      -> box_A (t=2.000000)
+   buggy BVH   -> box_B (t=2.000000)   oracle_match=false
+order A,B:
+   oracle      -> box_A (t=2.000000)
+   buggy BVH   -> box_A (t=2.000000)   oracle_match=true
+
+BUG REPRODUCED: the BVH without tie-break disagrees with the oracle in 1 of 2 orderings.
+The answer depends on insertion order, although the geometry is identical.
+
+==================================================================
+ CHALLENGE 1 (FIX): real BVHPicker with tie-break
+==================================================================
+order B,A, MEDIAN -> box_A (t=2.000000)   oracle_match=true   OK
+order B,A, SAH -> box_A (t=2.000000)   oracle_match=true   OK
+order A,B, MEDIAN -> box_A (t=2.000000)   oracle_match=true   OK
+order A,B, SAH -> box_A (t=2.000000)   oracle_match=true   OK
+
+FIXED: every ordering and both build strategies return box_A and match the oracle.
+
+==================================================================
+ CHALLENGE 2 (BUG): parallel-axis check removed from the BVH
+==================================================================
+[Part A] What the floating-point arithmetic does
+   1.0 / 0.0            = Infinity
+   0.0 * Infinity       = NaN   <-- NaN
+   Math.max(0.0, NaN)   = NaN   <-- NaN spreads through Math.max
+   NaN < 1.0 ? false   NaN > 1.0 ? false   (every comparison is false)
+
+[Part B] Small scene (like scenario edge_axis_parallel)
+   ray exactly on the top face (y = 1)
+      oracle    -> box_A (t=2.000000)
+      buggy BVH -> MISS (no box hit)   <-- WRONG
+   ray exactly on the bottom edge (y=-1, z=-1)
+      oracle    -> box_A (t=2.000000)
+      buggy BVH -> MISS (no box hit)   <-- WRONG
+   control: ray 0.5 above the box (y = 1.5)
+      oracle    -> MISS (no box hit)
+      buggy BVH -> MISS (no box hit)   (same)
+
+[Part C] 2000 random face-grazing rays on 300 boxes
+   buggy BVH disagrees with the oracle on 1916 / 2000 rays
+
+BUG REPRODUCED: the BVH reports MISS where the oracle reports a HIT (silent wrong answer).
+
+==================================================================
+ CHALLENGE 2 (FIX): real BVHPicker with explicit parallel-axis check
+==================================================================
+[Part B] Small scene (like scenario edge_axis_parallel)
+   ray exactly on the top face (y = 1)
+      oracle   -> box_A (t=2.000000)
+      real BVH -> box_A (t=2.000000)   (same)
+   ray exactly on the bottom edge (y=-1, z=-1)
+      oracle   -> box_A (t=2.000000)
+      real BVH -> box_A (t=2.000000)   (same)
+   control: ray 0.5 above the box (y = 1.5)
+      oracle   -> MISS (no box hit)
+      real BVH -> MISS (no box hit)   (same)
+
+[Part C] 2000 random face-grazing rays on 300 boxes
+   MEDIAN: disagrees with the oracle on 0 / 2000 rays
+   SAH: disagrees with the oracle on 0 / 2000 rays
+
+FIXED: the real BVH matches the oracle on every ray, including rays lying on faces and edges.
+
+==================================================================
+ CHALLENGE 3 (BUG): refit only, no protection against tree degradation
+==================================================================
+[REFIT ONLY, large moves: inflationLimit = infinity]
+  boxes=4000, moves=2000 (each up to +-15.00 per axis), rays=300
+  tree cost (lower = better)      : before=44.26  after=215.19  fresh rebuild=45.51
+  avg boxes tested per ray        : before=11.30  after=180.82  fresh rebuild=15.36
+  rebuilds triggered during moves : 0
+  wrong answers vs oracle         : 0 / 300
+
+[REFIT ONLY, small moves: inflationLimit = infinity]
+  boxes=4000, moves=2000 (each up to +-0.75 per axis), rays=300
+  tree cost (lower = better)      : before=44.26  after=46.00  fresh rebuild=43.63
+  avg boxes tested per ray        : before=11.30  after=12.23  fresh rebuild=10.62
+  rebuilds triggered during moves : 0
+  wrong answers vs oracle         : 0 / 300
+
+Read the numbers: answers stay correct, but compare 'after' with 'fresh rebuild'.
+A big gap means the tree degraded and every query now tests more boxes than necessary.
+
+==================================================================
+ CHALLENGE 3 (FIX): refit + rebuild when a parent box inflates beyond 2x
+==================================================================
+[HYBRID, large moves: inflationLimit = 2.0]
+  boxes=4000, moves=2000 (each up to +-15.00 per axis), rays=300
+  tree cost (lower = better)      : before=44.26  after=45.51  fresh rebuild=45.51
+  avg boxes tested per ray        : before=11.30  after=15.36  fresh rebuild=15.36
+  rebuilds triggered during moves : 1877
+  wrong answers vs oracle         : 0 / 300
+
+[HYBRID, small moves: inflationLimit = 2.0]
+  boxes=4000, moves=2000 (each up to +-0.75 per axis), rays=300
+  tree cost (lower = better)      : before=44.26  after=46.00  fresh rebuild=43.63
+  avg boxes tested per ray        : before=11.30  after=12.23  fresh rebuild=10.62
+  rebuilds triggered during moves : 0
+  wrong answers vs oracle         : 0 / 300
+
+Read the numbers: 'after' should now be close to 'fresh rebuild' (the best possible tree).
+Large moves: the protection fires very often (see 'rebuilds'), which keeps queries fast but costs build time.
+Small moves: the tree barely degrades, the protection never fires and plain refit is already enough.
+So the hybrid pays for rebuilds only when the scene really changed a lot.
+
+==================================================================
+ CHALLENGE 4 (BUG): timing the traced BVH.pick() against a clean brute force
+==================================================================
+boxes      | brute force clean (ms) | BVH traced pick() (ms)   | speed-up
+-----------------------------------------------------------------------
+1000       | 0.0366                 | 0.0547                   | 0.7x
+10000      | 0.2595                 | 0.0857                   | 3.0x
+100000     | 2.1634                 | 0.6460                   | 3.3x
+
+Read the table: the 'speed-up' is small and barely grows with N, because pick() still
+walks over all N boxes to build the 'skipped' list. This would wrongly suggest the BVH is not much faster.
+
+==================================================================
+ CHALLENGE 4 (FIX): timing BVH.pickFast() against a clean brute force
+==================================================================
+boxes      | brute force clean (ms) | BVH pickFast() (ms)      | speed-up | oracle matches
+---------------------------------------------------------------------------------------
+1000       | 0.0200                 | 0.0101                   | 2.0x     | 300 / 300
+10000      | 0.1953                 | 0.0045                   | 43.5x    | 300 / 300
+100000     | 6.3406                 | 0.0080                   | 792.1x   | 300 / 300
+
+Read the table: now the speed-up grows with N, as the theory predicts (BVH ~ O(log N), brute force O(N)).
