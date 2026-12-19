@@ -19,8 +19,8 @@ def plot_static_benchmark(df_stat, out_path):
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 4.8), dpi=300)
     algos = [
-        ("BruteForceOracle", "o", "#E06C75", "BruteForceOracle (traced, +O(N) ghi vết)"),
-        ("BruteForce_Fast", "D", "#B5495B", "BruteForce_Fast (đường cơ sở công bằng)"),
+        ("BruteForceOracle", "o", "#E06C75", "BruteForceOracle (traced, +O(N) Logging)"),
+        ("BruteForce_Fast", "D", "#B5495B", "BruteForce_Fast (fair baseline)"),
         ("BVH_FrontToBack", "s", "#E5C07B", "BVH_FrontToBack (traced)"),
         ("BVH_FrontToBack_Fast", "^", "#2A9D8F", "BVH_FrontToBack_Fast"),
     ]
