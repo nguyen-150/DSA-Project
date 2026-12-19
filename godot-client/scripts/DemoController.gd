@@ -6,7 +6,8 @@ signal step_changed(data: Dictionary)
 const SCENARIOS_ROOT := "res://../shared-data/scenarios/"
 # Add one line here when Java exports a new scenario folder
 const SCENARIOS := ["ab_t2_t5", "dynamic_move_box_a", "occluded_cluster_50",
-		"edge_miss", "edge_tie_break", "edge_axis_parallel", "edge_origin_inside"]
+		"edge_miss", "edge_tie_break", "edge_axis_parallel", "edge_origin_inside",
+		"maze_sweep"]
 
 var _picker: OptionButton
 var _back: Button
