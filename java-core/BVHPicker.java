@@ -1,3 +1,6 @@
+// Cây phân cấp hộp bao (BVH): gom các hộp gần nhau vào từng "thùng" (Node) để khi bắn tia,
+// nếu tia không chạm thùng lớn thì bỏ qua cả nhánh bên trong (thay vì thử hết N hộp).
+// 4 phần: (1) cấu trúc & bảng tra O(1), (2) dựng cây MEDIAN/SAH, (3) duyệt gần->xa, (4) cập nhật động.
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -28,7 +31,10 @@ public class BVHPicker {
             return left == null && right == null;
         }
     }
-
+// 3 sổ tra nhanh để sửa/xóa/di chuyển hộp không phải duyệt lại từ gốc:
+// - allBoxes: danh sách phẳng mọi hộp
+// - indexByBoxId: biết ngay hộp đang đứng ở vị trí nào trong allBoxes
+// - leafByBoxId: biết ngay hộp đang nằm ở ngăn lá nào (O(1))
     private final List<AABB> allBoxes = new ArrayList<>();
     private final Map<String, Integer> indexByBoxId = new HashMap<>();
     private final Map<String, Node> leafByBoxId = new HashMap<>();
@@ -92,7 +98,9 @@ public class BVHPicker {
     public List<AABB> getBoxes() {
         return new ArrayList<>(allBoxes);
     }
-
+// Dựng cây từ trên xuống (tối đa LEAF_MAX_SIZE hộp/lá):
+// - MEDIAN: cắt đôi theo trục trải rộng nhất -> cân bằng nhanh.
+// - SAH (16 bin): thử 15 điểm cắt/trục, chọn chỗ có (diện tích * số hộp) nhỏ nhất -> ít chồng lấn hơn.
     private Node buildRecursive(List<AABB> subset, Node parent) {
         Node node = new Node();
         node.parent = parent;
@@ -294,7 +302,9 @@ public class BVHPicker {
         }
         return a + costOf(n.left) + costOf(n.right);
     }
-
+// Cập nhật động theo kiểu lai (hybrid):
+// - Refit: sửa hộp bao từ lá lên gốc nhưng giữ nguyên cấu trúc cây -> chỉ hợp khi hộp dịch chuyển nhẹ.
+// - Rebuild: dựng lại từ đầu khi vượt ngưỡng thao tác, lá quá đầy, hoặc hộp cha "phình" > inflationLimit lần.
     public void addBox(AABB box) {
         removeBoxInternal(box.id, false);
         indexByBoxId.put(box.id, allBoxes.size());
@@ -432,7 +442,9 @@ public class BVHPicker {
             curr = curr.parent;
         }
     }
-
+// Phần truy vấn: chia 2 lớp (hàm gọi ngoài + duyệt cây đệ quy), mỗi lớp có bản Fast (đo tốc độ công bằng,
+// không cấp phát/ghi sổ ở đường nóng) và bản Trace (ghi vết để xuất JSON/tô màu).
+// Bản gọi ngoài nhanh: chỉ tính kết quả để đo hiệu năng, không lưu danh sách hộp đã thử/bỏ qua.
     public PickingResult pickFast(Ray ray, double tMax) {
         long startNs = System.nanoTime();
 
@@ -466,7 +478,7 @@ public class BVHPicker {
                 true
         );
     }
-
+// Bản gọi ngoài có ghi vết: lưu danh sách hộp đã thử/bỏ qua để xuất JSON/tô màu và có thể so với oracle.
     public PickingResult pick(Ray ray, double tMax, BruteForcePicker oracle) {
         long startNs = System.nanoTime();
 
@@ -529,7 +541,8 @@ public class BVHPicker {
     private static class TraceState extends FastState {
         final List<String> testedBoxIds = new ArrayList<>();
     }
-
+// Bản duyệt cây nhanh: duyệt nhánh gần trước, cắt nhánh xa hơn bestT + EPS (dùng <= để giữ luật hòa;
+// nếu khoảng cách lệch trong EPS thì ưu tiên id nhỏ hơn theo thứ tự từ điển, đồng bộ BruteForcePicker).
     private void traverseFast(Node node, Ray ray, double invDx, double invDy, double invDz,
                               double tMax, FastState state) {
         state.testedNodes++;
@@ -584,7 +597,7 @@ public class BVHPicker {
             traverseFast(node.right, ray, invDx, invDy, invDz, tMax, state);
         }
     }
-
+// Bản duyệt cây có ghi vết: logic cắt tỉa y hệt traverseFast, chỉ thêm bước ghi id hộp vào testedBoxIds.
     private void traverseTrace(Node node, Ray ray, double invDx, double invDy, double invDz,
                                double tMax, TraceState state) {
         state.testedNodes++;
