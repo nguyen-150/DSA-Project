@@ -7,6 +7,6 @@
   "culled_boxes": 40,
   "tested_box_ids": ["wall_00023", "wall_00000", "wall_00006", "wall_00001", "wall_00030", "wall_00002", "wall_00003", "wall_00004", "wall_00007"],
   "skipped_box_ids": ["wall_00005", "wall_00008", "wall_00009", "wall_00010", "wall_00011", "wall_00012", "wall_00013", "wall_00014", "wall_00015", "wall_00016", "wall_00017", "wall_00018", "wall_00019", "wall_00020", "wall_00021", "wall_00022", "wall_00024", "wall_00025", "wall_00026", "wall_00027", "wall_00028", "wall_00029", "wall_00031", "wall_00032", "wall_00033", "wall_00034", "wall_00035", "wall_00036", "wall_00037", "wall_00038", "wall_00039", "wall_00040", "wall_00041", "wall_00042", "wall_00043", "wall_00044", "wall_00045", "wall_00046", "wall_00047", "wall_00048"],
-  "query_time_ms": 0.001791,
+  "query_time_ms": 0.001875,
   "oracle_match": true
 }
