@@ -14,6 +14,10 @@ public class RobotNavigator {
     private static final double FRONT_TURN = 1.0;    // phía trước gần hơn mức này thì rẽ trái
     private static final double CAP = 3.0;           // chặn khoảng cách khi tính điều khiển
     private static final double OPEN_RIGHT = 1.6;    // bên phải thoáng hơn mức này là có lối rẽ phải
+    private static final double OPEN_SIDE = 1.6;     // trung bình cung chéo trước-trái / trước-phải lớn hơn mức này là "thoáng"
+
+    /** Hướng xoay đang giữ khi phía trước bị chặn mà cả hai bên đều kín (ngõ cụt thật): -1 phải, +1 trái, 0 chưa chọn. */
+    private int pivotDir = 0;
 
     public static final class Decision {
         public final double turnDeg;       // góc xoay (dương = sang trái, theo chiều tăng của heading)
@@ -41,6 +45,12 @@ public class RobotNavigator {
         return m;
     }
 
+    private static double meanRange(double[] d, int from, int to) {
+        double sum = 0.0;
+        for (int k = from; k <= to; k++) sum += Math.min(CAP, at(d, k));
+        return sum / (to - from + 1);
+    }
+
     public Decision decide(double[] d, double radius) {
         double front = minFront(d);
         double right = Math.min(CAP, (at(d, 53) + at(d, 54) + at(d, 55)) / 3.0);   // -90
@@ -49,10 +59,27 @@ public class RobotNavigator {
 
         boolean canMove = front > STEP + radius + 0.1;
 
-        // 1) phía trước bị chặn: rẽ trái
+        // 1) phía trước bị chặn: chọn hướng rẽ theo bên nào thoáng (quy tắc tay phải: ưu tiên phải, rồi trái).
+        //    Trước đây luôn rẽ trái, nên khi tường chắn nằm ở trái-trước robot tự rẽ đâm vào tường
+        //    rồi xoay tại chỗ 180 độ như thể gặp ngõ cụt dù còn lối đi.
         if (front < FRONT_TURN) {
-            return new Decision(MAX_TURN_DEG, canMove && front > FRONT_TURN * 0.8, front);
+            double leftMean = meanRange(d, 4, 10);      // +20..+50 độ
+            double rightMean = meanRange(d, -10, -4);   // -50..-20 độ
+            double turn;
+            if (rightMean > OPEN_SIDE) {
+                turn = -MAX_TURN_DEG;
+                pivotDir = 0;
+            } else if (leftMean > OPEN_SIDE) {
+                turn = MAX_TURN_DEG;
+                pivotDir = 0;
+            } else {
+                // cả hai bên đều kín: ngõ cụt thật, giữ nguyên một hướng xoay để không dao động
+                if (pivotDir == 0) pivotDir = (rightMean >= leftMean) ? -1 : 1;
+                turn = pivotDir * MAX_TURN_DEG;
+            }
+            return new Decision(turn, canMove && front > FRONT_TURN * 0.8, front);
         }
+        pivotDir = 0;
         // 2) bên phải có lối rẽ: rẽ phải (đứng ngang lối rẽ mới rẽ, để không cắt góc tường)
         if (at(d, 54) > OPEN_RIGHT && at(d, 63) > OPEN_RIGHT * 1.2 && at(d, 45) > OPEN_RIGHT * 1.2) {
             return new Decision(-MAX_TURN_DEG, canMove, front);

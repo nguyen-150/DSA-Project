@@ -35,6 +35,8 @@ public class LidarRunner {
         public final int frames;
         public final boolean reached;
         public final boolean obstaclePlaced;
+        /** Số lần robot quay đầu (>= 140 độ liên tiếp tại chỗ) trong một ô còn lối đi, tức hiểu nhầm là ngõ cụt. Mong muốn = 0. */
+        public int falsePivotFrames = 0;
         Result(int cols, int rows, long seed, int frames, boolean reached, boolean obstaclePlaced) {
             this.cols = cols;
             this.rows = rows;
@@ -53,7 +55,8 @@ public class LidarRunner {
         for (int size : CANDIDATE_SIZES) {
             for (long seed = 1; seed <= MAX_SEED; seed++) {
                 Result r = simulate(size, size, seed, null, oracle);
-                if (r.reached && r.obstaclePlaced && r.frames >= MIN_FRAMES && r.frames <= MAX_FRAMES) {
+                if (r.reached && r.obstaclePlaced && r.falsePivotFrames == 0
+                        && r.frames >= MIN_FRAMES && r.frames <= MAX_FRAMES) {
                     best = r;
                     break;
                 }
@@ -70,6 +73,7 @@ public class LidarRunner {
         Result done = simulate(best.cols, best.rows, best.seed, outDir, oracle);
         System.out.println("Lidar robot: maze " + done.cols + "x" + done.rows + ", seed " + done.seed
                 + ", " + done.frames + " frames, reached goal=" + done.reached
+                + ", false dead-end U-turns=" + done.falsePivotFrames
                 + ". Output: " + outDir.toAbsolutePath());
     }
 
@@ -91,6 +95,9 @@ public class LidarRunner {
         boolean everPlaced = false;
 
         boolean reached = false;
+        int falsePivots = 0;
+        double pivotAccum = 0.0;      // tổng góc xoay của chuỗi khung hình đứng yên liên tiếp
+        boolean pivotCounted = false;
         int frame = 1;
         for (; frame <= HARD_LIMIT; frame++) {
             // --- vật cản động
@@ -139,6 +146,22 @@ public class LidarRunner {
                 break;
             }
 
+            // --- thống kê: chuỗi xoay tại chỗ tổng >= 140 độ trong ô có >= 2 lối ra (vật cản không ở gần)
+            if (!dec.move) {
+                pivotAccum += Math.abs(dec.turnDeg);
+                boolean obstacleNear = placed && distToObstacle(robot, boxes) < 1.5;
+                int c = (int) Math.floor(robot.x / 2.0), r = (int) Math.floor(robot.z / 2.0);
+                if (!pivotCounted && pivotAccum >= 140.0 && !obstacleNear
+                        && c >= 0 && c < cols && r >= 0 && r < rows
+                        && exitCount(boxes, cols, rows, c, r) >= 2) {
+                    falsePivots++;
+                    pivotCounted = true;
+                }
+            } else {
+                pivotAccum = 0.0;
+                pivotCounted = false;
+            }
+
             // --- di chuyển
             robot.headingDeg = newHeading;
             if (dec.move) {
@@ -152,7 +175,43 @@ public class LidarRunner {
             }
         }
         int frames = Math.min(frame, HARD_LIMIT);
-        return new Result(cols, rows, seed, frames, reached, everPlaced);
+        Result res = new Result(cols, rows, seed, frames, reached, everPlaced);
+        res.falsePivotFrames = falsePivots;
+        return res;
+    }
+
+    private static double distToObstacle(Robot r, List<AABB> boxes) {
+        for (AABB b : boxes) {
+            if (b.id.equals(OBSTACLE_ID)) {
+                double dx = Math.max(Math.max(b.minX - r.x, 0.0), r.x - b.maxX);
+                double dz = Math.max(Math.max(b.minZ - r.z, 0.0), r.z - b.maxZ);
+                return Math.hypot(dx, dz);
+            }
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    /** Số lối ra của ô (c, r), suy từ các tường mê cung (bỏ qua vật cản). */
+    static int exitCount(List<AABB> boxes, int cols, int rows, int c, int r) {
+        int n = 0;
+        if (c < cols - 1 && !wallAt(boxes, true, (c + 1) * 2.0, r * 2.0 + 1.0)) n++;
+        if (c > 0 && !wallAt(boxes, true, c * 2.0, r * 2.0 + 1.0)) n++;
+        if (r < rows - 1 && !wallAt(boxes, false, (r + 1) * 2.0, c * 2.0 + 1.0)) n++;
+        if (r > 0 && !wallAt(boxes, false, r * 2.0, c * 2.0 + 1.0)) n++;
+        return n;
+    }
+
+    /** Có tường dọc (vertical = true, tại x = line, phủ z = mid) hoặc tường ngang (tại z = line, phủ x = mid) không. */
+    private static boolean wallAt(List<AABB> boxes, boolean vertical, double line, double mid) {
+        for (AABB b : boxes) {
+            if (!b.id.startsWith("wall")) continue;
+            if (vertical) {
+                if (Math.abs(0.5 * (b.minX + b.maxX) - line) < 0.01 && b.minZ <= mid && mid <= b.maxZ) return true;
+            } else {
+                if (Math.abs(0.5 * (b.minZ + b.maxZ) - line) < 0.01 && b.minX <= mid && mid <= b.maxX) return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ vật cản
