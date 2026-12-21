@@ -4,8 +4,6 @@ import java.util.List;
  * =====================================================================================
  *  CHALLENGE 1 (BẢN LỖI): Hai hộp cùng khoảng cách - "hòa" - thì chọn hộp nào?
  * =====================================================================================
- *
- *  BỐI CẢNH CHO NGƯỜI NGOÀI NGÀNH
  *  ------------------------------
  *  Bài toán: bắn một "tia" vào cảnh 3D và hỏi "tia chạm vật nào ĐẦU TIÊN?".
  *  Nhưng nếu hai vật cùng bị chạm ở CÙNG một khoảng cách (ví dụ hai chiếc hộp có mặt trước
