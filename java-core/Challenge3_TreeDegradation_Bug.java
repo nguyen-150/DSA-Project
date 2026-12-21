@@ -2,8 +2,6 @@
  * =====================================================================================
  *  CHALLENGE 3 (BẢN LỖI): cây bị "xuống cấp" sau nhiều lần di chuyển vật thể
  * =====================================================================================
- *
- *  BỐI CẢNH CHO NGƯỜI NGOÀI NGÀNH
  *  ------------------------------
  *  BVH (Bounding Volume Hierarchy = "cây các hộp bao") giống như một hệ thống tủ đựng đồ:
  *    - Lá của cây là những ngăn tủ nhỏ, mỗi ngăn chứa vài vật thể ở GẦN NHAU.

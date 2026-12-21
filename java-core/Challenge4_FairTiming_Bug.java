@@ -4,8 +4,6 @@ import java.util.List;
  * =====================================================================================
  *  CHALLENGE 4 (BẢN LỖI): so sánh tốc độ KHÔNG công bằng
  * =====================================================================================
- *
- *  BỐI CẢNH CHO NGƯỜI NGOÀI NGÀNH
  *  ------------------------------
  *  Mục tiêu của đề tài là chứng minh: BVH (cây các hộp bao) trả lời nhanh hơn rất nhiều so với
  *  cách "vét cạn" (thử tất cả các hộp). Muốn chứng minh, ta phải ĐO THỜI GIAN của hai cách.
