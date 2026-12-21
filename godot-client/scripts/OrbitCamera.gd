@@ -1,3 +1,4 @@
+class_name OrbitCamera
 extends Camera3D
 
 var target := Vector3.ZERO   # tâm cảnh mà camera nhìn vào
@@ -9,6 +10,12 @@ const ROTATE_SPEED := 0.005
 const ZOOM_STEP := 1.1
 
 func _ready():
+	_update_transform()
+
+func focus(center: Vector3, dist: float, pitch_deg := 50.0):
+	target = center
+	distance = dist
+	pitch = deg_to_rad(pitch_deg)
 	_update_transform()
 
 func _unhandled_input(event):
