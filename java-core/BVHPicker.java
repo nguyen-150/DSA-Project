@@ -729,4 +729,80 @@ public class BVHPicker {
         }
         return new AABB("centroids", minX, minY, minZ, maxX, maxY, maxZ);
     }
+    // Paste INSIDE class BVHPicker, right before the last closing brace.
+    // ===== DEMO: record each tree traversal step (not for timing) =====
+    public List<String> trace(Ray ray, double tMax) {
+        List<String> steps = new ArrayList<>();
+        FastState s = new FastState();
+        if (root != null && !Double.isNaN(test("node", "root", root.bounds, ray, tMax, s, steps))) {
+            walk(root, "root", ray, tMax, s, steps);
+        }
+        return steps;
+    }
+
+    private void walk(Node node, String name, Ray ray, double tMax, FastState s, List<String> steps) {
+        if (node.isLeaf()) {
+            for (AABB box : node.boxes) {
+                test("box", box.id, box, ray, tMax, s, steps);
+            }
+            return;
+        }
+        double l = test("node", name + "L", node.left.bounds, ray, tMax, s, steps);
+        double r = test("node", name + "R", node.right.bounds, ray, tMax, s, steps);
+        boolean leftFirst = !Double.isNaN(l) && (Double.isNaN(r) || l <= r);
+        Node first = leftFirst ? node.left : node.right;
+        Node second = leftFirst ? node.right : node.left;
+        double firstT = leftFirst ? l : r;
+        double secondT = leftFirst ? r : l;
+        String firstName = name + (leftFirst ? "L" : "R");
+        String secondName = name + (leftFirst ? "R" : "L");
+        if (!Double.isNaN(firstT)) walk(first, firstName, ray, tMax, s, steps);
+        if (!Double.isNaN(secondT)) {
+            if (secondT <= s.bestT + EPS) walk(second, secondName, ray, tMax, s, steps);
+            else steps.add(step("prune", secondName, second.bounds, secondT, s,
+                    "Prune: entry point is farther than the best box"));
+        }
+    }
+
+    private double test(String kind, String id, AABB b, Ray ray, double tMax,
+                        FastState s, List<String> steps) {
+        double limit = Math.min(tMax, s.bestT + EPS);
+        double t = intersectSlab(b, ray.ox, ray.oy, ray.oz, ray.invDx, ray.invDy, ray.invDz, limit);
+        if (kind.equals("box")) {
+            s.testedPrimitives++;
+            if (!Double.isNaN(t)) {
+                if (t < s.bestT - EPS) {
+                    s.bestT = t;
+                    s.bestId = id;
+                } else if (Math.abs(t - s.bestT) <= EPS && s.bestId != null && id.compareTo(s.bestId) < 0) {
+                    s.bestId = id;
+                }
+            }
+        }
+        String calc = axis("tx", ray.ox, ray.dx, b.minX, b.maxX) + " | "
+                + axis("ty", ray.oy, ray.dy, b.minY, b.maxY) + " | "
+                + axis("tz", ray.oz, ray.dz, b.minZ, b.maxZ) + " | limit="
+                + (Double.isInfinite(limit) ? "inf" : String.format(java.util.Locale.US, "%.2f", limit));
+        steps.add(step(kind, id, b, t, s, calc));
+        return t;
+    }
+
+    private static String axis(String name, double o, double d, double min, double max) {
+        if (d == 0.0) {
+            return name + ": parallel, " + (o >= min && o <= max ? "inside slab" : "outside slab");
+        }
+        double a = (min - o) / d, b = (max - o) / d;
+        return String.format(java.util.Locale.US, "%s=[%.2f, %.2f]", name, Math.min(a, b), Math.max(a, b));
+    }
+
+    private static String step(String kind, String id, AABB b, double t, FastState s, String calc) {
+        return String.format(java.util.Locale.US,
+                "{\"kind\":\"%s\",\"id\":\"%s\",\"min\":[%f,%f,%f],\"max\":[%f,%f,%f],"
+                        + "\"t\":%s,\"best\":\"%s\",\"best_t\":%s,\"tests\":%d,\"calc\":\"%s\"}",
+                kind, id, b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ,
+                Double.isNaN(t) ? "null" : String.format(java.util.Locale.US, "%f", t),
+                s.bestId == null ? "-" : s.bestId,
+                s.bestId == null ? "null" : String.format(java.util.Locale.US, "%f", s.bestT),
+                s.testedPrimitives, calc);
+    }
 }
