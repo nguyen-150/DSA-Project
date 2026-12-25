@@ -5,7 +5,8 @@ public class DemoServer {
     static final double T_MAX = 60;
     static final BruteForcePicker oracle = new BruteForcePicker();
     static final List<AABB> boxes = new ArrayList<>();
-    static final Map<String, Ray> rays = new LinkedHashMap<>();
+    static final Map<String, Ray> rays = new TreeMap<>(
+            Comparator.comparingInt((String s) -> Integer.parseInt(s.substring(4))));
     static BVHPicker bvh;
     static Random rng = new Random(1);
     static int dim = 3, nextBox = 0, nextRay = 0;
@@ -20,6 +21,7 @@ public class DemoServer {
                 switch (p[0]) {
                     case "INIT" -> init(num(p[1]), num(p[2]), num(p[3]), num(p[4]));
                     case "SCENE" -> { }
+                    case "DIM" -> { dim = num(p[1]); rebuildTree(); }
                     case "ADD_BOX" -> addBox();
                     case "DEL_BOX" -> { bvh.removeBox(p[1]); boxes.removeIf(b -> b.id.equals(p[1])); }
                     case "ADD_RAY" -> addRay();
@@ -57,29 +59,47 @@ public class DemoServer {
         for (int i = 0; i < Math.min(nRays, 50); i++) addRay();
     }
 
+    // 2D view = 3D data flattened onto the XZ plane; the originals are never changed
+    static AABB flat(AABB b) {
+        return dim == 3 ? b : new AABB(b.id, b.minX, -0.5, b.minZ, b.maxX, 0.5, b.maxZ);
+    }
+
+    static Ray flat(Ray r) {
+        return dim == 3 ? r : new Ray(r.ox, 0, r.oz, r.dx, 0, r.dz);
+    }
+
+    static List<AABB> view() {
+        List<AABB> list = new ArrayList<>();
+        for (AABB b : boxes) list.add(flat(b));
+        return list;
+    }
+
+    static void rebuildTree() { bvh = new BVHPicker(view(), 16); }
+
     static double rnd(double half) { return (rng.nextDouble() * 2 - 1) * half; }
 
     static void addBox() {
         if (boxes.size() >= 200) return;
-        double x = rnd(9), y = dim == 2 ? 0 : rnd(5), z = rnd(9);
+        double x = rnd(9), y = rnd(5), z = rnd(9);
         double h = 0.4 + rng.nextDouble() * 0.6;
-        double hy = dim == 2 ? 0.5 : h;
-        AABB b = new AABB(String.format("box_%03d", nextBox++), x - h, y - hy, z - h, x + h, y + hy, z + h);
+        AABB b = new AABB(String.format("box_%03d", nextBox++), x - h, y - h, z - h, x + h, y + h, z + h);
         boxes.add(b);
-        bvh.addBox(b);
+        bvh.addBox(flat(b));
     }
 
     static void addRay() {
         if (rays.size() >= 50) return;
-        double ox = -14, oy = dim == 2 ? 0 : rnd(5), oz = rnd(9);
-        double tx = 10, ty = dim == 2 ? 0 : rnd(5), tz = rnd(9);
+        double ox = -14, oy = rnd(5), oz = rnd(9);
+        double tx = 10, ty = rnd(5), tz = rnd(9);
         if (!boxes.isEmpty() && rng.nextDouble() < 0.7) { // 70% of rays aim at a box
             AABB b = boxes.get(rng.nextInt(boxes.size()));
             tx = b.centerX();
             ty = b.centerY();
             tz = b.centerZ();
         }
-        rays.put("ray_" + nextRay++, new Ray(ox, oy, oz, tx - ox, ty - oy, tz - oz));
+        int n = 0;
+        while (rays.containsKey("ray_" + n)) n++; // smallest free number
+        rays.put("ray_" + n, new Ray(ox, oy, oz, tx - ox, ty - oy, tz - oz));
     }
 
     static String vec(double x, double y, double z) {
@@ -87,16 +107,18 @@ public class DemoServer {
     }
 
     static void sendScene() {
+        List<AABB> shown = view();
         StringJoiner bs = new StringJoiner(",", "[", "]");
-        for (AABB b : boxes) {
+        for (AABB b : shown) {
             bs.add("{\"id\":\"" + b.id + "\",\"min\":" + vec(b.minX, b.minY, b.minZ)
                     + ",\"max\":" + vec(b.maxX, b.maxY, b.maxZ) + "}");
         }
         StringJoiner rs = new StringJoiner(",", "[", "]");
-        rays.forEach((id, r) -> {
+        rays.forEach((id, original) -> {
+            Ray r = flat(original);
             // every intersection (drawing only), sorted by distance
             List<Map.Entry<String, Double>> hits = new ArrayList<>();
-            for (AABB b : boxes) {
+            for (AABB b : shown) {
                 Double t = b.intersectRay(r, T_MAX);
                 if (t != null) hits.add(Map.entry(b.id, t));
             }
@@ -113,7 +135,7 @@ public class DemoServer {
     }
 
     static void trace(String rayId) {
-        List<String> steps = bvh.trace(rays.get(rayId), T_MAX);
+        List<String> steps = bvh.trace(flat(rays.get(rayId)), T_MAX);
         send("{\"type\":\"trace\",\"ray\":\"" + rayId + "\",\"steps\":[" + String.join(",", steps) + "]}");
     }
 
