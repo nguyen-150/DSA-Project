@@ -731,6 +731,124 @@ public class BVHPicker {
     }
     // Paste INSIDE class BVHPicker, right before the last closing brace.
     // ===== DEMO: record each tree traversal step (not for timing) =====
+    // ---------------------------------------------------------------- giải thích dựng cây (cho demo)
+
+    /**
+     * Đi qua cây vừa dựng (đúng thứ tự đệ quy) và ghi lại công thức đã thế số ở từng nút.
+     * Chỉ đọc cây, không đổi gì. Chỉ đúng cho cây MEDIAN mới dựng (chưa refit).
+     */
+    public List<BuildStep> explainBuild() {
+        List<BuildStep> steps = new ArrayList<>();
+        if (root != null) explain(root, "root", 0, steps);
+        return steps;
+    }
+
+    public static class BuildStep {
+        public String id, text;
+        public AABB bounds;
+        public int depth, axis = -1;          // axis = -1 nghĩa là lá
+        public double split;                  // chỉ để vẽ mặt phẳng chia
+        public List<AABB> boxes, left, right;
+    }
+
+    private static void collect(Node n, List<AABB> out) {
+        if (n.isLeaf()) {
+            out.addAll(n.boxes);
+        } else {
+            collect(n.left, out);
+            collect(n.right, out);
+        }
+    }
+
+    private static String num(double v) {
+        return String.format(java.util.Locale.US, "%.3f", v);
+    }
+
+    /** "min(a, b, ...) = kết quả" với giá trị của từng hộp. */
+    private static String fold(String op, List<AABB> boxes, java.util.function.ToDoubleFunction<AABB> value, double result) {
+        java.util.StringJoiner j = new java.util.StringJoiner(", ", op + "(", ")");
+        for (AABB b : boxes) j.add(num(value.applyAsDouble(b)));
+        return j + " = " + num(result);
+    }
+
+    private void explain(Node node, String name, int depth, List<BuildStep> steps) {
+        List<AABB> list = new ArrayList<>();
+        collect(node, list);
+        list.sort(Comparator.comparing((AABB a) -> a.id));
+        AABB bb = node.bounds;
+        int n = list.size();
+
+        BuildStep s = new BuildStep();
+        s.id = name;
+        s.depth = depth;
+        s.bounds = bb;
+        s.boxes = list;
+
+        StringBuilder t = new StringBuilder();
+        t.append("Node ").append(name).append(", depth ").append(depth).append(", n = ").append(n).append(" boxes\n");
+        t.append("Boxes (in this order below): ");
+        for (AABB b : list) t.append(b.id.replace("box_", "")).append(' ');
+
+        t.append("\n\n1) Bounds = min of mins, max of maxes\n");
+        t.append("min.x = ").append(fold("min", list, b -> b.minX, bb.minX)).append('\n');
+        t.append("min.y = ").append(fold("min", list, b -> b.minY, bb.minY)).append('\n');
+        t.append("min.z = ").append(fold("min", list, b -> b.minZ, bb.minZ)).append('\n');
+        t.append("max.x = ").append(fold("max", list, b -> b.maxX, bb.maxX)).append('\n');
+        t.append("max.y = ").append(fold("max", list, b -> b.maxY, bb.maxY)).append('\n');
+        t.append("max.z = ").append(fold("max", list, b -> b.maxZ, bb.maxZ)).append('\n');
+
+        if (node.isLeaf()) {
+            t.append("\n2) n = ").append(n).append(" <= ").append(LEAF_MAX_SIZE).append(" -> LEAF, stop splitting");
+            s.text = t.toString();
+            steps.add(s);
+            return;
+        }
+
+        t.append("\n2) n = ").append(n).append(" > ").append(LEAF_MAX_SIZE).append(" -> split\n");
+        t.append("center = (min + max) / 2\n");
+        for (AABB b : list) {
+            t.append(b.id.replace("box_", "")).append(": x=(").append(num(b.minX)).append(" + ").append(num(b.maxX))
+                    .append(")/2=").append(num(b.centerX()))
+                    .append(", y=(").append(num(b.minY)).append(" + ").append(num(b.maxY))
+                    .append(")/2=").append(num(b.centerY()))
+                    .append(", z=(").append(num(b.minZ)).append(" + ").append(num(b.maxZ))
+                    .append(")/2=").append(num(b.centerZ())).append('\n');
+        }
+
+        AABB c = computeCentroidBounds(list);
+        double ex = c.maxX - c.minX, ey = c.maxY - c.minY, ez = c.maxZ - c.minZ;
+        s.axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ex && ey >= ez ? 1 : 2);
+        String axisName = new String[]{"x", "y", "z"}[s.axis];
+        t.append("\n3) Spread of centers = max - min\n");
+        t.append("x: ").append(num(c.maxX)).append(" - (").append(num(c.minX)).append(") = ").append(num(ex)).append('\n');
+        t.append("y: ").append(num(c.maxY)).append(" - (").append(num(c.minY)).append(") = ").append(num(ey)).append('\n');
+        t.append("z: ").append(num(c.maxZ)).append(" - (").append(num(c.minZ)).append(") = ").append(num(ez)).append('\n');
+        t.append("Largest -> split axis = ").append(axisName).append('\n');
+
+        final int axis = s.axis;
+        List<AABB> sorted = new ArrayList<>(list);
+        sorted.sort(Comparator.comparingDouble((AABB a) -> axisCenter(a, axis)).thenComparing(a -> a.id));
+        int mid = n / 2;
+        s.left = sorted.subList(0, mid);
+        s.right = sorted.subList(mid, n);
+        s.split = (axisCenter(sorted.get(mid - 1), axis) + axisCenter(sorted.get(mid), axis)) / 2.0;
+
+        t.append("\n4) Sort by center.").append(axisName).append(", cut at mid = floor(").append(n).append("/2) = ").append(mid).append('\n');
+        t.append("Left (").append(mid).append("):");
+        for (AABB b : s.left) t.append(' ').append(b.id.replace("box_", "")).append('(').append(num(axisCenter(b, axis))).append(')');
+        t.append("\nRight (").append(n - mid).append("):");
+        for (AABB b : s.right) t.append(' ').append(b.id.replace("box_", "")).append('(').append(num(axisCenter(b, axis))).append(')');
+
+        double log2 = Math.log(n) / Math.log(2);
+        t.append("\n\nSort cost here: n*log2(n) = ").append(n).append(" * ").append(num(log2))
+                .append(" = about ").append(num(n * log2)).append(" steps");
+        s.text = t.toString();
+        steps.add(s);
+
+        explain(node.left, name + "L", depth + 1, steps);
+        explain(node.right, name + "R", depth + 1, steps);
+    }
+
     public List<String> trace(Ray ray, double tMax) {
         List<String> steps = new ArrayList<>();
         FastState s = new FastState();

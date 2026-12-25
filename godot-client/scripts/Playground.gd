@@ -10,6 +10,9 @@ const PRUNE := Color("ff4d6d")
 const BEST := Color("22e6ff")
 const BG := Color("0a1022")
 const PANEL := Color("121a33")
+const LEFT_HALF := Color("ff7ad9")
+const RIGHT_HALF := Color("ffb020")
+const BuildTree := preload("res://scripts/BuildTree.gd")
 
 var proc: Dictionary
 var pipe: FileAccess
@@ -18,6 +21,13 @@ var buf := PackedByteArray()
 var scene_data: Dictionary = {}
 var steps: Array = []
 var step_i := -1
+var building := false # true while showing how the BVH is built
+var right_panel: PanelContainer
+var trace_legend: RichTextLabel
+var setup_box: VBoxContainer
+var tree_panel: PanelContainer
+var tree_scroll: ScrollContainer
+var tree: Control
 var sel_ray := ""
 var dim := 3
 var world: Node3D
@@ -127,6 +137,7 @@ func _on_line(line: String):
 	if data["type"] == "scene":
 		scene_data = data
 		dim = int(data["dim"])
+		_leave_build()
 		steps = []
 		step_i = -1
 		timer.stop()
@@ -136,6 +147,21 @@ func _on_line(line: String):
 		info.text = "Select a ray to see each step."
 		if sel_ray != "":
 			_send("TRACE " + sel_ray) # keep the selection after any change
+	elif data["type"] == "build":
+		building = true
+		sel_ray = ""
+		ray_list.deselect_all()
+		box_list.deselect_all()
+		timer.stop()
+		steps = data["steps"]
+		step_i = -1
+		trace_legend.clear()
+		trace_legend.append_text("[color=#%s]■[/color] Left half   [color=#%s]■[/color] Right half   [color=#%s]■[/color] Leaf\n" % [
+			LEFT_HALF.to_html(false), RIGHT_HALF.to_html(false), HIT.to_html(false)])
+		_set_build_layout(true)
+		tree.set_tree(steps)
+		if steps.size() > 0:
+			_go(0)
 	elif data["type"] == "trace":
 		steps = data["steps"]
 		step_i = -1
@@ -258,30 +284,80 @@ func _build_ui():
 	box_list.item_selected.connect(func(_i): _draw())
 
 	var right := _panel(layer, false)
+	right_panel = right.get_parent()
 	var nav := _row(right)
 	_button(nav, "Previous", func(): _go(step_i - 1))
 	_button(nav, "Play / Pause", _toggle_play)
 	_button(nav, "Next step", func(): _go(step_i + 1))
 	info = RichTextLabel.new()
 	info.bbcode_enabled = true
+	info.selection_enabled = true # formulas can be copied
 	info.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right.add_child(info)
 	var legend := RichTextLabel.new()
 	legend.bbcode_enabled = true
 	legend.fit_content = true
-	for item in [[HIT, "First hit"], [CROSSED, "Also crossed by the ray"], [DIMMED, "Not crossed"], [PRUNE, "Skipped branch"], [BEST, "Best distance so far"]]:
-		legend.append_text("[color=#%s]■[/color] %s\n" % [item[0].to_html(false), item[1]])
+	trace_legend = legend
+	_trace_legend()
 	right.add_child(legend)
-	right.add_child(HSeparator.new())
-	in_boxes = _spin(right, "Boxes: ", 15, 100000)
-	in_rays = _spin(right, "Rays: ", 8, 2000)
-	in_seed = _spin(right, "Seed: ", 1, 9999)
-	_button(right, "Create scene", _init_scene)
+	_button(right, "Show BVH build", func(): _send("BUILD"))
+	setup_box = VBoxContainer.new()
+	setup_box.add_theme_constant_override("separation", 8)
+	right.add_child(setup_box)
+	setup_box.add_child(HSeparator.new())
+	in_boxes = _spin(setup_box, "Boxes: ", 15, 100000)
+	in_rays = _spin(setup_box, "Rays: ", 8, 2000)
+	in_seed = _spin(setup_box, "Seed: ", 1, 9999)
+	_button(setup_box, "Create scene", _init_scene)
+
+	# tree diagram, between the two side panels
+	tree_panel = PanelContainer.new()
+	tree_panel.theme = _theme()
+	tree_panel.anchor_top = 0.52
+	tree_panel.anchor_bottom = 1.0
+	tree_panel.anchor_right = 1.0
+	tree_panel.offset_left = 280.0
+	tree_panel.offset_right = -490.0
+	tree_panel.offset_bottom = -10.0
+	tree_panel.visible = false
+	layer.add_child(tree_panel)
+	tree_scroll = ScrollContainer.new()
+	tree_panel.add_child(tree_scroll)
+	tree = BuildTree.new()
+	tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tree.node_clicked.connect(_go)
+	tree_scroll.add_child(tree)
 
 	timer = Timer.new()
 	timer.wait_time = 0.7
 	timer.timeout.connect(func(): _go(step_i + 1))
 	add_child(timer)
+
+func _trace_legend():
+	trace_legend.clear()
+	for item in [[HIT, "First hit"], [CROSSED, "Also crossed by the ray"], [DIMMED, "Not crossed"], [PRUNE, "Skipped branch"], [BEST, "Best distance so far"]]:
+		trace_legend.append_text("[color=#%s]■[/color] %s\n" % [item[0].to_html(false), item[1]])
+
+func _leave_build():
+	if not building:
+		return
+	building = false
+	steps = []
+	step_i = -1
+	timer.stop()
+	_set_build_layout(false)
+	_trace_legend()
+
+# Wider formula panel; setup controls are hidden and the view shifts left so boxes stay visible
+func _set_build_layout(on: bool):
+	right_panel.offset_left = -480.0 if on else -310.0
+	setup_box.visible = not on
+	tree_panel.visible = on
+	cam3d.v_offset = -11.0 if on else 0.0 # move the boxes up, above the tree
+	cam2d.v_offset = -11.0 if on else 0.0
+	cam2d.size = 46.0 if on else 32.0
+	cam3d.h_offset = 8.5 if on else 0.0
+	cam2d.h_offset = 5.5 if on else 0.0
 
 # Only changes the camera and floor; the data stays in Java
 func _apply_view():
@@ -298,6 +374,8 @@ func _init_scene():
 	_send("INIT %d %d %d %d" % [int(in_boxes.value), int(in_rays.value), int(in_seed.value), dim])
 
 func _run_bench():
+	_leave_build()
+	_draw()
 	info.text = "Measuring..."
 	_send("BENCH %d %d" % [int(in_boxes.value), int(in_rays.value)])
 
@@ -311,6 +389,7 @@ func _delete(list: ItemList, cmd: String):
 	_send("%s %s" % [cmd, id])
 
 func _clear_selection():
+	_leave_build()
 	sel_ray = ""
 	steps = []
 	step_i = -1
@@ -335,6 +414,7 @@ func _fill_lists():
 	ray_count.text = str(scene_data["rays"].size())
 
 func _on_ray_selected(i: int):
+	_leave_build()
 	sel_ray = ray_list.get_item_metadata(i)
 	timer.stop()
 	_send("TRACE " + sel_ray)
@@ -351,6 +431,13 @@ func _go(i: int):
 	step_i = clampi(i, 0, steps.size() - 1)
 	if step_i == steps.size() - 1:
 		timer.stop()
+	if building:
+		info.text = "[b]Build step %d / %d[/b]\n\n%s" % [step_i + 1, steps.size(), steps[step_i]["text"]]
+		info.scroll_to_line(0)
+		_draw()
+		tree.show_step(step_i)
+		_follow_tree()
+		return
 	var s: Dictionary = steps[step_i]
 	var verdict := "miss or farther than limit"
 	if s["kind"] == "prune":
@@ -362,6 +449,15 @@ func _go(i: int):
 		str(s["calc"]).replace(" | ", "\n"),
 		verdict, s["best"], int(s["tests"]), scene_data["boxes"].size()]
 	_draw()
+
+# Keep the current tree node in view (waits one frame for the panel to get its size)
+func _follow_tree():
+	await get_tree().process_frame
+	if not building or step_i < 0:
+		return
+	var p: Vector2 = tree.current_position()
+	tree_scroll.scroll_horizontal = int(p.x - tree_scroll.size.x * 0.5)
+	tree_scroll.scroll_vertical = int(p.y - tree_scroll.size.y * 0.5)
 
 func _show_bench(rows: Array):
 	var text := "[b]Benchmark[/b] (total ms for all rays)\n"
@@ -422,11 +518,48 @@ func _solid_box(lo: Vector3, hi: Vector3, color: Color, alpha: float, edge: floa
 	_mesh(mesh, (lo + hi) * 0.5, _mat(Color(color, alpha), 0.15))
 	_edges(lo, hi, edge, color, glow)
 
+func _draw_build():
+	var s: Dictionary = steps[step_i]
+	var leaf := int(s["axis"]) < 0
+	for b in scene_data["boxes"]:
+		var lo := DataLoader.to_vec3(b["min"])
+		var hi := DataLoader.to_vec3(b["max"])
+		var id: String = b["id"]
+		if not id in s["boxes"]:
+			_solid_box(lo, hi, DIMMED, 0.06, 0.01, 0.1)
+			continue
+		var color := HIT
+		if not leaf:
+			color = LEFT_HALF if id in s["left"] else RIGHT_HALF
+		_solid_box(lo, hi, color, 0.45, 0.035, 1.0)
+		var tag := Label3D.new()
+		tag.text = id.replace("box_", "")
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.font_size = 56
+		tag.outline_size = 16
+		tag.position = (lo + hi) * 0.5
+		world.add_child(tag)
+	var a := DataLoader.to_vec3(s["min"])
+	var z := DataLoader.to_vec3(s["max"])
+	_edges(a, z, 0.07, SELECTED, 1.5)
+	if not leaf: # flat slab showing where the node is cut
+		var axis := int(s["axis"])
+		var lo := a
+		var hi := z
+		lo[axis] = float(s["split"]) - 0.02
+		hi[axis] = float(s["split"]) + 0.02
+		_solid_box(lo, hi, RAY, 0.18, 0.02, 0.8)
+
 func _draw():
 	for c in world.get_children():
 		world.remove_child(c)
 		c.queue_free()
 	if scene_data.is_empty():
+		return
+	if building:
+		if step_i >= 0:
+			_draw_build()
 		return
 	var chosen: Dictionary = {}
 	for r in scene_data["rays"]:

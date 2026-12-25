@@ -12,6 +12,15 @@ public class DemoServer {
     static int dim = 3, nextBox = 0, nextRay = 0;
 
     public static void main(String[] args) throws IOException {
+        // "java DemoServer build [boxes] [seed]": print the build formulas in the terminal
+        if (args.length > 0 && args[0].equals("build")) {
+            init(args.length > 1 ? num(args[1]) : 15, 0, args.length > 2 ? num(args[2]) : 1, 3);
+            for (BVHPicker.BuildStep s : bvh.explainBuild()) {
+                System.out.println("----------------------------------------");
+                System.out.println(s.text);
+            }
+            return;
+        }
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
         init(15, 8, 1, 3);
         String line;
@@ -27,6 +36,7 @@ public class DemoServer {
                     case "ADD_RAY" -> addRay();
                     case "DEL_RAY" -> rays.remove(p[1]);
                     case "TRACE" -> { trace(p[1]); continue; }
+                    case "BUILD" -> { build(); continue; }
                     case "BENCH" -> { bench(num(p[1]), num(p[2])); continue; }
                     case "QUIT" -> { return; }
                     default -> throw new IllegalArgumentException("Unknown command");
@@ -137,6 +147,27 @@ public class DemoServer {
     static void trace(String rayId) {
         List<String> steps = bvh.trace(flat(rays.get(rayId)), T_MAX);
         send("{\"type\":\"trace\",\"ray\":\"" + rayId + "\",\"steps\":[" + String.join(",", steps) + "]}");
+    }
+
+    // Rebuild first, so the explained tree is the one used by the next queries
+    static void build() {
+        rebuildTree();
+        StringJoiner steps = new StringJoiner(",", "[", "]");
+        for (BVHPicker.BuildStep s : bvh.explainBuild()) {
+            steps.add("{\"id\":\"" + s.id + "\",\"axis\":" + s.axis
+                    + ",\"split\":" + String.format(Locale.US, "%f", s.split)
+                    + ",\"min\":" + vec(s.bounds.minX, s.bounds.minY, s.bounds.minZ)
+                    + ",\"max\":" + vec(s.bounds.maxX, s.bounds.maxY, s.bounds.maxZ)
+                    + ",\"boxes\":" + ids(s.boxes) + ",\"left\":" + ids(s.left) + ",\"right\":" + ids(s.right)
+                    + ",\"text\":\"" + s.text.replace("\n", "\\n") + "\"}");
+        }
+        send("{\"type\":\"build\",\"steps\":" + steps + "}");
+    }
+
+    static String ids(List<AABB> list) {
+        StringJoiner j = new StringJoiner(",", "[", "]");
+        if (list != null) for (AABB b : list) j.add("\"" + b.id + "\"");
+        return j.toString();
     }
 
     // Timing: same boxes and same rays for both methods
