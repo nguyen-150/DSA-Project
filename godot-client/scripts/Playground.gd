@@ -44,9 +44,13 @@ var in_boxes: SpinBox
 var in_rays: SpinBox
 var in_seed: SpinBox
 var timer: Timer
+var axes_root: Node3D
+var slab_button: Button
+var slab_label: RichTextLabel
 
 func _ready():
 	_build_stage()
+	_build_axes()
 	_build_ui()
 	_start_java()
 
@@ -270,6 +274,10 @@ func _build_ui():
 	var views := _row(left)
 	dim_button = _button(views, "View in 2D", func(): _send("DIM %d" % (5 - dim)))
 	_button(views, "Benchmark", _run_bench)
+	var axes_button := _button(left, "Hide axes", func(): pass)
+	axes_button.pressed.connect(func():
+		axes_root.visible = not axes_root.visible
+		axes_button.text = "Hide axes" if axes_root.visible else "Show axes")
 	var ray_buttons := _row(left)
 	_button(ray_buttons, "Add ray", func(): _send("ADD_RAY"))
 	_button(ray_buttons, "Delete ray", func(): _delete(ray_list, "DEL_RAY"))
@@ -282,7 +290,8 @@ func _build_ui():
 	_button(box_buttons, "Delete box", func(): _delete(box_list, "DEL_BOX"))
 	box_list = _list(left)
 	box_list.item_selected.connect(func(_i): _draw())
-
+	
+	
 	var right := _panel(layer, false)
 	right_panel = right.get_parent()
 	var nav := _row(right)
@@ -294,6 +303,16 @@ func _build_ui():
 	info.selection_enabled = true # formulas can be copied
 	info.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right.add_child(info)
+	slab_label = RichTextLabel.new()
+	slab_label.bbcode_enabled = true
+	slab_label.fit_content = true
+	slab_label.visible = false
+	right.add_child(slab_label)
+	slab_button = _button(right, "Show slab", func(): pass)
+	slab_button.toggle_mode = true
+	slab_button.toggled.connect(func(on):
+		slab_button.text = "Hide slab" if on else "Show slab"
+		_draw())
 	var legend := RichTextLabel.new()
 	legend.bbcode_enabled = true
 	legend.fit_content = true
@@ -418,6 +437,7 @@ func _on_ray_selected(i: int):
 	sel_ray = ray_list.get_item_metadata(i)
 	timer.stop()
 	_send("TRACE " + sel_ray)
+	box_list.deselect_all()
 
 func _toggle_play():
 	if timer.is_stopped():
@@ -552,6 +572,7 @@ func _draw_build():
 		_solid_box(lo, hi, RAY, 0.18, 0.02, 0.8)
 
 func _draw():
+	slab_label.visible = false
 	for c in world.get_children():
 		world.remove_child(c)
 		c.queue_free()
@@ -631,3 +652,278 @@ func _draw():
 		_edges(DataLoader.to_vec3(s["min"]), DataLoader.to_vec3(s["max"]), 0.07, c, 2.5)
 		if s["best_t"] != null:
 			_tube(origin, origin + dir * float(s["best_t"]), 0.1, BEST, 2.0)
+	if slab_button.button_pressed:
+		_draw_slab(chosen)
+
+# ---------- coordinate axes ----------
+func _build_axes(length := 12.0):
+	axes_root = Node3D.new()
+	add_child(axes_root)
+	var axes := [[Vector3.RIGHT, Color.RED, "X"], [Vector3.UP, Color.GREEN, "Y"], [Vector3.BACK, Color.DODGER_BLUE, "Z"]]
+	for a in axes:
+		var dir: Vector3 = a[0]
+		var color: Color = a[1]
+
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = color
+
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3.ONE * 0.06 + dir * length
+		mesh.material = mat
+		var line := MeshInstance3D.new()
+		line.mesh = mesh
+		line.position = dir * length * 0.5
+		axes_root.add_child(line)
+
+		var tag := Label3D.new()
+		tag.text = a[2]
+		tag.modulate = color
+		tag.font_size = 96
+		tag.outline_size = 16
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.position = dir * (length + 0.8)
+		axes_root.add_child(tag)
+
+# ---------- slab method ----------
+func _draw_slab(ray: Dictionary):
+	slab_label.visible = true
+	var id: String = ray["first"]
+	var picked := box_list.get_selected_items()
+	if not picked.is_empty():
+		id = box_list.get_item_metadata(picked[0])
+	var box: Dictionary = {}
+	for b in scene_data["boxes"]:
+		if b["id"] == id:
+			box = b
+	if box.is_empty():
+		slab_label.text = "This ray hits nothing. Select a box to test it."
+		return
+
+	for c in world.get_children():
+		world.remove_child(c)
+		c.queue_free()
+
+	var lo := DataLoader.to_vec3(box["min"])
+	var hi := DataLoader.to_vec3(box["max"])
+	if dim == 2:
+		_draw_slab_2d(ray, id, lo, hi)
+		return
+	var o := DataLoader.to_vec3(ray["o"])
+	var d := DataLoader.to_vec3(ray["d"])
+	var colors := [Color("ff5c5c"), Color("2dd48f"), Color("4da3ff")]
+	var pad := (hi - lo) * 0.7
+	var near := -INF
+	var far := INF
+	var parallel_miss := false
+	var text := "[b]Slab test: %s[/b]\n" % id
+
+	_edges(lo, hi, 0.035, Color.WHITE, 0.8)
+	_tube(o, o + d * 40.0, 0.04, RAY, 1.2)
+	_point(o, RAY, "O")
+
+	for i in 3:
+		var axis: String = ["X", "Y", "Z"][i]
+		var color: Color = colors[i]
+		# in 2D the Y planes would cover the whole view, so they are not drawn
+		if not (dim == 2 and i == 1):
+			for v in [lo[i], hi[i]]:
+				_plane(lo - pad, hi + pad, i, v, color)
+
+		if absf(d[i]) < 1e-9:
+			var inside: bool = o[i] >= lo[i] and o[i] <= hi[i]
+			parallel_miss = parallel_miss or not inside
+			text += "t%s: parallel, %s\n" % [axis.to_lower(), "inside slab" if inside else "outside slab"]
+			continue
+		var t1: float = (lo[i] - o[i]) / d[i]
+		var t2: float = (hi[i] - o[i]) / d[i]
+		near = maxf(near, minf(t1, t2))
+		far = minf(far, maxf(t1, t2))
+		text += "[color=#%s]t%s = [%.2f, %.2f][/color]\n" % [color.to_html(false), axis.to_lower(), minf(t1, t2), maxf(t1, t2)]
+		for t in [t1, t2]:
+			if t >= 0.0:
+				_point(o + d * t, color)
+
+	var enter := maxf(near, 0.0)
+	var leave := minf(far, 60.0)  # same limit as T_MAX in DemoServer
+	text += "\nEnter = max = %.2f\nExit = min = %.2f\n" % [enter, leave]
+	if not parallel_miss and enter <= leave:
+		var purple := Color("9d7bff")
+		_tube(o + d * enter, o + d * leave, 0.12, purple, 2.0)
+		_point(o + d * enter, purple, "Enter %.2f" % enter)
+		_point(o + d * leave, purple, "Exit %.2f" % leave)
+		text += "[color=#2dffa0]Enter <= Exit: HIT[/color]"
+	else:
+		text += "[color=#ff4d6d]MISS[/color]"
+	slab_label.text = text
+
+# One face plane of a slab: axis i fixed at value v
+func _plane(p: Vector3, q: Vector3, i: int, v: float, color: Color):
+	var j := (i + 1) % 3
+	var k := (i + 2) % 3
+	p[i] = v
+	q[i] = v
+	var b := p
+	b[j] = q[j]
+	var c := p
+	c[k] = q[k]
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for vertex in [p, b, q, p, q, c]:
+		im.surface_add_vertex(vertex)
+	im.surface_end()
+	var mat := _mat(Color(color, 0.12))
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mesh(im, Vector3.ZERO, mat)
+	for edge in [[p, b], [b, q], [q, c], [c, p]]:
+		_tube(edge[0], edge[1], 0.012, color, 0.6)
+
+func _point(pos: Vector3, color: Color, label := ""):
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.14
+	sphere.height = 0.28
+	_mesh(sphere, pos, _mat(color, 2.0))
+	if label != "":
+		var tag := Label3D.new()
+		tag.text = label
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.font_size = 56
+		tag.outline_size = 14
+		tag.position = pos + Vector3.UP * 0.5
+		world.add_child(tag)
+
+# ---------- slab method, 2D only ----------
+func _draw_slab_2d(ray: Dictionary, id: String, lo: Vector3, hi: Vector3):
+	var o := DataLoader.to_vec3(ray["o"])
+	var d := DataLoader.to_vec3(ray["d"])
+	var names := ["x", "y", "z"]
+	var colors := [Color("ff5c5c"), Color("2dd48f"), Color("4da3ff")]
+	var purple := Color("9d7bff")
+	var s := maxf(hi.x - lo.x, hi.z - lo.z)  # all sizes scale with the box
+	var y := hi.y + 0.5
+	var flat := Vector3(d.x, 0.0, d.z)
+	var dir := flat.normalized() if flat.length() > 1e-9 else Vector3.RIGHT
+	var side := Vector3(-dir.z, 0.0, dir.x)
+	var at := func(t: float) -> Vector3: return Vector3(o.x + d.x * t, y, o.z + d.z * t)
+
+	# 1. compute the intervals
+	var near := -INF
+	var far := INF
+	var near_axis := -1
+	var far_axis := -1
+	var miss := false
+	var spans := {}
+	var text := "[b]Slab test: %s[/b]\n" % id
+	for i in 3:
+		if absf(d[i]) < 1e-9:
+			var inside: bool = o[i] >= lo[i] and o[i] <= hi[i]
+			miss = miss or not inside
+			text += "t%s: parallel, %s\n" % [names[i], "inside slab" if inside else "outside slab"]
+			continue
+		var t1: float = (lo[i] - o[i]) / d[i]
+		var t2: float = (hi[i] - o[i]) / d[i]
+		var t_in := minf(t1, t2)
+		var t_out := maxf(t1, t2)
+		spans[i] = [t_in, t_out]
+		if t_in > near:
+			near = t_in
+			near_axis = i
+		if t_out < far:
+			far = t_out
+			far_axis = i
+		text += "[color=#%s]t%s = [%.2f, %.2f][/color]\n" % [colors[i].to_html(false), names[i], t_in, t_out]
+	var enter := maxf(near, 0.0)
+	var leave := minf(far, 60.0)  # same limit as T_MAX in DemoServer
+	var hit := not miss and enter <= leave
+
+	# 2. the slabs: wide bands with dashed borders
+	var reach := s * 4.0
+	var x0 := lo.x - reach
+	var x1 := hi.x + reach
+	var z0 := lo.z - reach
+	var z1 := hi.z + reach
+	_band(lo.x, hi.x, z0, z1, y - 0.2, colors[0])
+	_band(x0, x1, lo.z, hi.z, y - 0.1, colors[2])
+	for x in [lo.x, hi.x]:
+		_dashed(Vector3(x, y, z0), Vector3(x, y, z1), s, colors[0])
+	for z in [lo.z, hi.z]:
+		_dashed(Vector3(x0, y, z), Vector3(x1, y, z), s, colors[2])
+	_tag(Vector3((lo.x + hi.x) * 0.5, y, lo.z - s * 1.3), "X slab", colors[0], s)
+	_tag(Vector3(lo.x - s * 1.3, y, (lo.z + hi.z) * 0.5), "Z slab", colors[2], s)
+	_edges(lo, hi, 0.035, Color.WHITE, 0.8)
+
+	# 3. the ray
+	_tube(at.call(0.0), at.call(40.0), s * 0.012, RAY, 1.0)
+	_point(at.call(0.0), RAY)
+	_tag(at.call(0.0) + side * s * 0.25, "O", RAY, s)
+
+	# 4. one interval bar per axis: tx on one side of the ray, tz on the other
+	for i in [0, 2]:
+		if not spans.has(i) or spans[i][1] < 0.0:
+			continue
+		var off: Vector3 = side * s * (0.45 if i == 0 else -0.45)
+		var from_t: float = maxf(spans[i][0], 0.0)
+		_tube(at.call(from_t) + off, at.call(spans[i][1]) + off, s * 0.03, colors[i], 1.2)
+		for k in 2:
+			var t: float = spans[i][k]
+			if t < 0.0:
+				continue
+			var p: Vector3 = at.call(t)
+			_tube(p, p + off, s * 0.006, colors[i], 0.4)
+			_point(p, colors[i])
+			_point(p + off, colors[i])
+			var label := "t%s %s %.2f" % [names[i], "in" if k == 0 else "out", t]
+			if hit and k == 0 and i == near_axis and near >= 0.0:
+				label = "ENTER = " + label
+			if hit and k == 1 and i == far_axis and far <= 60.0:
+				label = "EXIT = " + label
+			# "in" text grows backwards, "out" text grows forwards, so they never overlap
+			var backwards := (k == 0) == (dir.x >= 0.0)
+			var align := HORIZONTAL_ALIGNMENT_RIGHT if backwards else HORIZONTAL_ALIGNMENT_LEFT
+			_tag(p + off * 1.5, label, colors[i], s, align)
+
+	# 5. the overlap of all intervals
+	text += "\nEnter = max = %.2f\nExit = min = %.2f\n" % [enter, leave]
+	if hit:
+		_tube(at.call(enter), at.call(leave), s * 0.05, purple, 2.0)
+		_point(at.call(enter), purple)
+		_point(at.call(leave), purple)
+		text += "[color=#2dffa0]Enter <= Exit: HIT[/color]"
+	else:
+		text += "[color=#ff4d6d]MISS[/color]"
+	slab_label.text = text
+
+func _band(x0: float, x1: float, z0: float, z1: float, y: float, color: Color):
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for v in [Vector2(x0, z0), Vector2(x1, z0), Vector2(x1, z1), Vector2(x0, z0), Vector2(x1, z1), Vector2(x0, z1)]:
+		im.surface_add_vertex(Vector3(v.x, y, v.y))
+	im.surface_end()
+	var mat := _mat(Color(color, 0.14))
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mesh(im, Vector3.ZERO, mat)
+
+func _dashed(a: Vector3, b: Vector3, s: float, color: Color):
+	var length := a.distance_to(b)
+	var u := (b - a) / length
+	var step := s * 0.25
+	for n in int(length / step):
+		var p := a + u * (n * step)
+		_tube(p, p + u * step * 0.55, s * 0.01, color, 0.6)  # was s * 0.006
+
+func _tag(pos: Vector3, text: String, color: Color, s: float, align := HORIZONTAL_ALIGNMENT_CENTER):
+	var tag := Label3D.new()
+	tag.text = text
+	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	tag.no_depth_test = true
+	tag.font_size = 56
+	tag.outline_size = 14
+	tag.pixel_size = s * 0.0035
+	tag.modulate = color.lightened(0.35)
+	tag.horizontal_alignment = align
+	tag.position = pos
+	world.add_child(tag)
