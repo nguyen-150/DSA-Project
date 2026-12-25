@@ -13,6 +13,9 @@ const PANEL := Color("121a33")
 const LEFT_HALF := Color("ff7ad9")
 const RIGHT_HALF := Color("ffb020")
 const BuildTree := preload("res://scripts/BuildTree.gd")
+const PICK_PIXELS := 8.0   # how close the mouse must be to a ray to pick it
+const ZOOM_STEP := 1.15
+const SIZE_2D := 32.0      # default 2D view height, in world units
 
 var proc: Dictionary
 var pipe: FileAccess
@@ -47,6 +50,7 @@ var timer: Timer
 var axes_root: Node3D
 var slab_button: Button
 var slab_label: RichTextLabel
+var zoom_row: HBoxContainer
 
 func _ready():
 	_build_stage()
@@ -78,9 +82,10 @@ func _build_stage():
 	cam2d.projection = Camera3D.PROJECTION_ORTHOGONAL
 	cam2d.rotation_degrees = Vector3(-90, 0, 0)
 	cam2d.position = Vector3(0, 100, 0)
-	cam2d.size = 32.0
+	cam2d.size = SIZE_2D
 	add_child(cam2d)
 	cam3d.make_current()
+	cam3d.set_process_unhandled_input(false) # the mouse is handled in this script
 
 	var im := ImmediateMesh.new()
 	im.surface_begin(Mesh.PRIMITIVE_LINES)
@@ -167,6 +172,8 @@ func _on_line(line: String):
 		if steps.size() > 0:
 			_go(0)
 	elif data["type"] == "trace":
+		if data["ray"] != sel_ray:
+			return # something else was picked while Java was answering
 		steps = data["steps"]
 		step_i = -1
 		_draw()
@@ -274,6 +281,16 @@ func _build_ui():
 	var views := _row(left)
 	dim_button = _button(views, "View in 2D", func(): _send("DIM %d" % (5 - dim)))
 	_button(views, "Benchmark", _run_bench)
+	zoom_row = _row(left)
+	_button(zoom_row, "Zoom in", func(): _zoom_2d(1.0 / ZOOM_STEP, _screen_center()))
+	_button(zoom_row, "Zoom out", func(): _zoom_2d(ZOOM_STEP, _screen_center()))
+	_button(zoom_row, "Reset", _reset_2d)
+	zoom_row.visible = false
+	var hint := Label.new()
+	hint.text = "Left click: pick ray / box\nRight drag: change view\nWheel: zoom"
+	hint.add_theme_font_size_override("font_size", 13)
+	hint.add_theme_color_override("font_color", Color("8fa8ff"))
+	left.add_child(hint)
 	var axes_button := _button(left, "Hide axes", func(): pass)
 	axes_button.pressed.connect(func():
 		axes_root.visible = not axes_root.visible
@@ -289,7 +306,7 @@ func _build_ui():
 	_button(box_buttons, "Add box", func(): _send("ADD_BOX"))
 	_button(box_buttons, "Delete box", func(): _delete(box_list, "DEL_BOX"))
 	box_list = _list(left)
-	box_list.item_selected.connect(func(_i): _draw())
+	box_list.item_selected.connect(_on_box_selected)
 	
 	
 	var right := _panel(layer, false)
@@ -374,7 +391,8 @@ func _set_build_layout(on: bool):
 	tree_panel.visible = on
 	cam3d.v_offset = -11.0 if on else 0.0 # move the boxes up, above the tree
 	cam2d.v_offset = -11.0 if on else 0.0
-	cam2d.size = 46.0 if on else 32.0
+	cam2d.size = 46.0 if on else SIZE_2D
+	cam2d.position = Vector3(0, 100, 0)
 	cam3d.h_offset = 8.5 if on else 0.0
 	cam2d.h_offset = 5.5 if on else 0.0
 
@@ -384,7 +402,7 @@ func _apply_view():
 		cam2d.make_current()
 	else:
 		cam3d.make_current()
-	cam3d.set_process_unhandled_input(dim == 3)
+	zoom_row.visible = dim == 2
 	floor_grid.position.y = -6.5 if dim == 3 else -0.6
 	dim_button.text = "View in 2D" if dim == 3 else "View in 3D"
 
@@ -439,6 +457,18 @@ func _on_ray_selected(i: int):
 	_send("TRACE " + sel_ray)
 	box_list.deselect_all()
 
+# Only one thing is selected at a time, so picking a box drops the ray.
+# The slab view is the exception: there the box list chooses which box to test against the ray.
+func _on_box_selected(i: int):
+	if not building and not slab_label.visible:
+		sel_ray = ""
+		steps = []
+		step_i = -1
+		timer.stop()
+		ray_list.deselect_all()
+		_show_box(box_list.get_item_metadata(i))
+	_draw()
+
 func _toggle_play():
 	if timer.is_stopped():
 		timer.start()
@@ -487,6 +517,137 @@ func _show_bench(rows: Array):
 			r["brute"] / maxf(r["bvh"], 0.000001),
 			r["build"], int(r["nodes"]), r["tests"], int(r["wrong"])]
 	info.text = text
+
+# ---------- mouse ----------
+# Clicks on the side panels never arrive here, the panels consume them first
+func _unhandled_input(event):
+	if event is InputEventMouseButton and event.pressed:
+		match event.button_index:
+			MOUSE_BUTTON_LEFT:
+				_pick(event.position)
+			MOUSE_BUTTON_WHEEL_UP:
+				_zoom(1.0 / ZOOM_STEP, event.position)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				_zoom(ZOOM_STEP, event.position)
+	elif event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+		if dim == 3: # rotate around the scene
+			cam3d.yaw -= event.relative.x * OrbitCamera.ROTATE_SPEED
+			cam3d.pitch = clampf(cam3d.pitch + event.relative.y * OrbitCamera.ROTATE_SPEED,
+				deg_to_rad(-89.0), deg_to_rad(89.0))
+			cam3d._update_transform()
+		else: # top view cannot rotate, so drag it around
+			cam2d.position += cam2d.project_position(event.position - event.relative, 100.0) \
+				- cam2d.project_position(event.position, 100.0)
+
+func _zoom(factor: float, at: Vector2):
+	if dim == 2:
+		_zoom_2d(factor, at)
+	else:
+		cam3d.distance = clampf(cam3d.distance * factor, 2.0, 120.0)
+		cam3d._update_transform()
+
+# The point under the mouse stays where it is
+func _zoom_2d(factor: float, at: Vector2):
+	var before := cam2d.project_position(at, 100.0)
+	cam2d.size = clampf(cam2d.size * factor, 4.0, 120.0)
+	cam2d.position += before - cam2d.project_position(at, 100.0)
+
+func _screen_center() -> Vector2:
+	return get_viewport().get_visible_rect().size * 0.5
+
+func _reset_2d():
+	cam2d.size = 46.0 if building else SIZE_2D
+	cam2d.position = Vector3(0, 100, 0)
+
+# A ray wins when the mouse is on its line, otherwise the nearest box under the mouse
+func _pick(mouse: Vector2):
+	# the BVH build and slab views hide most objects, so picking is off there
+	if scene_data.is_empty() or building or slab_label.visible:
+		return
+	var cam: Camera3D = cam3d if dim == 3 else cam2d
+	var id := _ray_at(cam, mouse)
+	if id != "":
+		_on_ray_selected(_select_in(ray_list, id))
+		return
+	id = _box_at(cam, mouse)
+	if id == "":
+		box_list.deselect_all()
+		_draw()
+	else:
+		_on_box_selected(_select_in(box_list, id))
+
+# Selects the list row holding this id and scrolls to it
+func _select_in(list: ItemList, id: String) -> int:
+	for i in list.item_count:
+		if list.get_item_metadata(i) == id:
+			list.select(i)
+			list.ensure_current_is_visible()
+			return i
+	return -1
+
+# Distance on screen, in pixels, from the mouse to each drawn ray
+func _ray_at(cam: Camera3D, mouse: Vector2) -> String:
+	var best := ""
+	var best_dist := PICK_PIXELS
+	var view := cam.get_camera_transform()
+	var inverse := view.affine_inverse()
+	var limit := -cam.near - 0.01 # the camera looks along -Z
+	for r in scene_data["rays"]:
+		var o := DataLoader.to_vec3(r["o"])
+		var a := inverse * o
+		var b := inverse * (o + DataLoader.to_vec3(r["d"]) * 40.0)
+		if a.z > limit and b.z > limit:
+			continue # completely behind the camera
+		# cut off the part behind the camera, it cannot be projected
+		if a.z > limit:
+			a = a.lerp(b, (limit - a.z) / (b.z - a.z))
+		elif b.z > limit:
+			b = b.lerp(a, (limit - b.z) / (a.z - b.z))
+		var near_point := Geometry2D.get_closest_point_to_segment(mouse,
+			cam.unproject_position(view * a), cam.unproject_position(view * b))
+		var dist := mouse.distance_to(near_point)
+		if dist < best_dist:
+			best_dist = dist
+			best = r["id"]
+	return best
+
+# Same slab test as the Java side, with the ray going from the camera through the mouse
+func _box_at(cam: Camera3D, mouse: Vector2) -> String:
+	var o := cam.project_ray_origin(mouse)
+	var d := cam.project_ray_normal(mouse)
+	var best := ""
+	var best_t := INF
+	for b in scene_data["boxes"]:
+		var lo := DataLoader.to_vec3(b["min"])
+		var hi := DataLoader.to_vec3(b["max"])
+		var near := 0.0
+		var far := INF
+		for i in 3:
+			if absf(d[i]) < 1e-9:
+				if o[i] < lo[i] or o[i] > hi[i]:
+					far = -1.0
+				continue
+			var t1: float = (lo[i] - o[i]) / d[i]
+			var t2: float = (hi[i] - o[i]) / d[i]
+			near = maxf(near, minf(t1, t2))
+			far = minf(far, maxf(t1, t2))
+		if near <= far and near < best_t:
+			best_t = near
+			best = b["id"]
+	return best
+
+func _show_box(id: String):
+	for b in scene_data["boxes"]:
+		if b["id"] == id:
+			var lo := DataLoader.to_vec3(b["min"])
+			var hi := DataLoader.to_vec3(b["max"])
+			var crossing := ""
+			for r in scene_data["rays"]:
+				for h in r["hits"]:
+					if h["id"] == id:
+						crossing += "\n%s, t = %.2f" % [r["id"], float(h["t"])]
+			info.text = "[b]%s[/b]\n\nmin = (%.2f, %.2f, %.2f)\nmax = (%.2f, %.2f, %.2f)\n\nRays crossing it:%s\n\nClick a ray to see each step." % [
+				id, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, crossing if crossing != "" else " none"]
 
 # ---------- drawing ----------
 func _mat(color: Color, glow := 0.0) -> StandardMaterial3D:
@@ -621,6 +782,14 @@ func _draw():
 			tag.position = Vector3((lo.x + hi.x) * 0.5, hi.y + 0.8, (lo.z + hi.z) * 0.5)
 			world.add_child(tag)
 
+	# with a box picked and no ray: ray id -> distance t where it enters that box
+	var crossing: Dictionary = {}
+	if chosen.is_empty():
+		for r in scene_data["rays"]:
+			for h in r["hits"]:
+				if h["id"] == picked_box:
+					crossing[r["id"]] = float(h["t"])
+
 	for r in scene_data["rays"]:
 		var o := DataLoader.to_vec3(r["o"])
 		var d := DataLoader.to_vec3(r["d"])
@@ -630,6 +799,12 @@ func _draw():
 			var mine: bool = r["id"] == sel_ray
 			color = SELECTED if mine else Color(RAY, 0.08)
 			radius = 0.06 if mine else 0.015
+		elif not crossing.is_empty():
+			var cuts: bool = r["id"] in crossing
+			color = SELECTED if cuts else Color(RAY, 0.08)
+			radius = 0.06 if cuts else 0.015
+			if cuts:
+				_point(o + d * crossing[r["id"]], HIT)
 		_tube(o, o + d * 40.0, radius, color, 1.2 if color.a > 0.5 else 0.0)
 		var start := SphereMesh.new()
 		start.radius = radius * 4.0

@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="godot-client"
-run/main_scene="uid://b1l7h6747h2b2"
+run/main_scene="uid://cnwqbqrqvl3u"
 config/features=PackedStringArray("4.6", "Forward Plus")
 config/icon="res://icon.svg"
 
