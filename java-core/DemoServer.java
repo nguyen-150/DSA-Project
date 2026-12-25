@@ -1,0 +1,167 @@
+import java.io.*;
+import java.util.*;
+
+public class DemoServer {
+    static final double T_MAX = 60;
+    static final BruteForcePicker oracle = new BruteForcePicker();
+    static final List<AABB> boxes = new ArrayList<>();
+    static final Map<String, Ray> rays = new LinkedHashMap<>();
+    static BVHPicker bvh;
+    static Random rng = new Random(1);
+    static int dim = 3, nextBox = 0, nextRay = 0;
+
+    public static void main(String[] args) throws IOException {
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
+        init(15, 8, 1, 3);
+        String line;
+        while ((line = in.readLine()) != null) {
+            String[] p = line.trim().split(" ");
+            try {
+                switch (p[0]) {
+                    case "INIT" -> init(num(p[1]), num(p[2]), num(p[3]), num(p[4]));
+                    case "SCENE" -> { }
+                    case "ADD_BOX" -> addBox();
+                    case "DEL_BOX" -> { bvh.removeBox(p[1]); boxes.removeIf(b -> b.id.equals(p[1])); }
+                    case "ADD_RAY" -> addRay();
+                    case "DEL_RAY" -> rays.remove(p[1]);
+                    case "TRACE" -> { trace(p[1]); continue; }
+                    case "BENCH" -> { bench(num(p[1]), num(p[2])); continue; }
+                    case "QUIT" -> { return; }
+                    default -> throw new IllegalArgumentException("Unknown command");
+                }
+                sendScene();
+            } catch (Exception e) {
+                e.printStackTrace(); // goes to stderr
+                send("{\"type\":\"error\",\"msg\":\"" + e.getClass().getSimpleName() + "\"}");
+            }
+        }
+    }
+
+    static int num(String s) { return Integer.parseInt(s); }
+
+    static void send(String json) {
+        System.out.println(json);
+        System.out.flush();
+    }
+
+    static void init(int nBoxes, int nRays, int seed, int d) {
+        dim = d;
+        rng = new Random(seed);
+        boxes.clear();
+        rays.clear();
+        nextBox = 0;
+        nextRay = 0;
+        bvh = new BVHPicker(new ArrayList<>(), 16);
+        for (int i = 0; i < Math.min(nBoxes, 200); i++) addBox();
+        bvh.rebuild();
+        for (int i = 0; i < Math.min(nRays, 50); i++) addRay();
+    }
+
+    static double rnd(double half) { return (rng.nextDouble() * 2 - 1) * half; }
+
+    static void addBox() {
+        if (boxes.size() >= 200) return;
+        double x = rnd(9), y = dim == 2 ? 0 : rnd(5), z = rnd(9);
+        double h = 0.4 + rng.nextDouble() * 0.6;
+        double hy = dim == 2 ? 0.5 : h;
+        AABB b = new AABB(String.format("box_%03d", nextBox++), x - h, y - hy, z - h, x + h, y + hy, z + h);
+        boxes.add(b);
+        bvh.addBox(b);
+    }
+
+    static void addRay() {
+        if (rays.size() >= 50) return;
+        double ox = -14, oy = dim == 2 ? 0 : rnd(5), oz = rnd(9);
+        double tx = 10, ty = dim == 2 ? 0 : rnd(5), tz = rnd(9);
+        if (!boxes.isEmpty() && rng.nextDouble() < 0.7) { // 70% of rays aim at a box
+            AABB b = boxes.get(rng.nextInt(boxes.size()));
+            tx = b.centerX();
+            ty = b.centerY();
+            tz = b.centerZ();
+        }
+        rays.put("ray_" + nextRay++, new Ray(ox, oy, oz, tx - ox, ty - oy, tz - oz));
+    }
+
+    static String vec(double x, double y, double z) {
+        return String.format(Locale.US, "[%f,%f,%f]", x, y, z);
+    }
+
+    static void sendScene() {
+        StringJoiner bs = new StringJoiner(",", "[", "]");
+        for (AABB b : boxes) {
+            bs.add("{\"id\":\"" + b.id + "\",\"min\":" + vec(b.minX, b.minY, b.minZ)
+                    + ",\"max\":" + vec(b.maxX, b.maxY, b.maxZ) + "}");
+        }
+        StringJoiner rs = new StringJoiner(",", "[", "]");
+        rays.forEach((id, r) -> {
+            // every intersection (drawing only), sorted by distance
+            List<Map.Entry<String, Double>> hits = new ArrayList<>();
+            for (AABB b : boxes) {
+                Double t = b.intersectRay(r, T_MAX);
+                if (t != null) hits.add(Map.entry(b.id, t));
+            }
+            hits.sort(Map.Entry.comparingByValue());
+            StringJoiner hs = new StringJoiner(",", "[", "]");
+            for (var h : hits) {
+                hs.add(String.format(Locale.US, "{\"id\":\"%s\",\"t\":%f}", h.getKey(), h.getValue()));
+            }
+            String first = bvh.pickFast(r, T_MAX).hitId;
+            rs.add("{\"id\":\"" + id + "\",\"o\":" + vec(r.ox, r.oy, r.oz) + ",\"d\":" + vec(r.dx, r.dy, r.dz)
+                    + ",\"first\":\"" + (first == null ? "-" : first) + "\",\"hits\":" + hs + "}");
+        });
+        send("{\"type\":\"scene\",\"dim\":" + dim + ",\"boxes\":" + bs + ",\"rays\":" + rs + "}");
+    }
+
+    static void trace(String rayId) {
+        List<String> steps = bvh.trace(rays.get(rayId), T_MAX);
+        send("{\"type\":\"trace\",\"ray\":\"" + rayId + "\",\"steps\":[" + String.join(",", steps) + "]}");
+    }
+
+    // Timing: same boxes and same rays for both methods
+    static void bench(int maxBoxes, int nRays) {
+        maxBoxes = Math.max(8, Math.min(maxBoxes, 100000));
+        nRays = Math.max(1, Math.min(nRays, 2000));
+        StringJoiner rows = new StringJoiner(",", "[", "]");
+        for (int n : new int[]{maxBoxes / 8, maxBoxes / 4, maxBoxes / 2, maxBoxes}) {
+            Random r = new Random(7);
+            double half = 2 * Math.cbrt(n); // keep density roughly constant
+            List<AABB> list = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                double x = (r.nextDouble() * 2 - 1) * half, y = (r.nextDouble() * 2 - 1) * half,
+                        z = (r.nextDouble() * 2 - 1) * half;
+                list.add(new AABB("b" + i, x, y, z, x + 1, y + 1, z + 1));
+            }
+            Ray[] test = new Ray[nRays];
+            for (int i = 0; i < nRays; i++) {
+                AABB target = list.get(r.nextInt(n));
+                double o = -half - 5;
+                double oy = (r.nextDouble() * 2 - 1) * half, oz = (r.nextDouble() * 2 - 1) * half;
+                test[i] = new Ray(o, oy, oz, target.centerX() - o, target.centerY() - oy, target.centerZ() - oz);
+            }
+            double max = 4 * half + 10;
+            long t0 = System.nanoTime();
+            BVHPicker tree = new BVHPicker(list, 16);
+            double buildMs = (System.nanoTime() - t0) / 1e6;
+            double bruteMs = Double.MAX_VALUE, bvhMs = Double.MAX_VALUE;
+            for (int rep = 0; rep < 5; rep++) { // keep the fastest run; early runs are warm-up
+                t0 = System.nanoTime();
+                for (Ray ray : test) oracle.pickFast(list, ray, max);
+                bruteMs = Math.min(bruteMs, (System.nanoTime() - t0) / 1e6);
+                t0 = System.nanoTime();
+                for (Ray ray : test) tree.pickFast(ray, max);
+                bvhMs = Math.min(bvhMs, (System.nanoTime() - t0) / 1e6);
+            }
+            long tests = 0;
+            int wrong = 0;
+            for (Ray ray : test) {
+                PickingResult a = tree.pickFast(ray, max), b = oracle.pickFast(list, ray, max);
+                tests += a.testedPrimitives;
+                if (!Objects.equals(a.hitId, b.hitId)) wrong++;
+            }
+            rows.add(String.format(Locale.US,
+                    "{\"n\":%d,\"r\":%d,\"build\":%f,\"brute\":%f,\"bvh\":%f,\"tests\":%f,\"nodes\":%d,\"wrong\":%d}",
+                    n, nRays, buildMs, bruteMs, bvhMs, (double) tests / nRays, tree.nodeCount(), wrong));
+        }
+        send("{\"type\":\"bench\",\"rows\":" + rows + "}");
+    }
+}
