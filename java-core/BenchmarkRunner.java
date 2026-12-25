@@ -19,10 +19,19 @@ public class BenchmarkRunner {
 
     public static void main(String[] args) throws Exception {
         Path resultsDir = resolveResultsDir();
-        Files.createDirectories(resultsDir);
+        if (args.length == 0 || !args[0].equals("demo")) {
+            Files.createDirectories(resultsDir);
+        }
 
         if (args.length > 0 && args[0].equals("lidar")) {   // chỉ chạy benchmark lidar, không ghi đè CSV khác
             runLidarThroughputBenchmark(resultsDir.resolve("lidar_throughput.csv"));
+            return;
+        }
+
+        if (args.length > 0 && args[0].equals("demo")) {    // bảng time/space complexity, chỉ in ra terminal
+            int maxN = args.length > 1 ? Integer.parseInt(args[1]) : 64000;
+            int rays = args.length > 2 ? Integer.parseInt(args[2]) : 500;
+            runDemoBenchmark(maxN, rays, new BruteForcePicker());
             return;
         }
 
@@ -700,6 +709,93 @@ if (warm.size() != 2000) throw new IllegalStateException();
         boolean sameT = (a.hitId == null && b.hitId == null)
                 || (Math.abs(a.t - b.t) <= 1e-5);
         return sameId && sameT;
+    }
+
+    // ------------------------------------------------------------------ demo: time & space complexity
+
+    private static void runDemoBenchmark(int maxN, int rayCount, BruteForcePicker oracle) {
+        maxN = Math.max(1000, maxN);
+        rayCount = Math.max(1, rayCount);
+
+        System.out.println("\n=== THEORY (N = boxes, R = rays) ===");
+        System.out.println("                      Brute force    BVH (median split, this code)");
+        System.out.println("Build time            none           O(N log^2 N)   (re-sorts at every level)");
+        System.out.println("Query time, typical   O(R*N)         about O(R log N)");
+        System.out.println("Query time, worst     O(R*N)         O(R*N)         (heavily overlapping boxes)");
+        System.out.println("Extra space           O(1)           O(N)           (nodes + lookup tables)");
+
+        // Khởi động JIT trước khi đo
+        List<AABB> warm = generateDistribution("uniform", 2000, 1L);
+        Ray[] warmRays = generateDistributionRays("uniform", 200, warm, 2L);
+        for (int i = 0; i < 30; i++) {
+            BVHPicker tree = new BVHPicker(warm, 32);
+            for (Ray r : warmRays) {
+                tree.pickFast(r, 1e9);
+                oracle.pickFast(warm, r, 1e9);
+            }
+        }
+
+        usedHeapAfterGc();   // lần GC đầu dọn rác khởi động, tránh làm sai số đo bộ nhớ đầu tiên
+        demoTable("uniform", "TYPICAL CASE: boxes spread evenly, same density for every N", maxN, rayCount, oracle);
+        demoTable("coplanar_ties", "WORST CASE: every box overlaps and is hit at the same t", maxN, rayCount, oracle);
+
+        System.out.println("\nHow to read: x2 columns = value at this N divided by value at the previous N.");
+        System.out.println("  O(N) is about 2.0, O(N log^2 N) a bit above 2, O(log N) a bit above 1.0.");
+        System.out.println("Timings depend on the machine and JVM; they support the theory, they do not prove it.");
+    }
+
+    private static void demoTable(String dist, String title, int maxN, int rayCount, BruteForcePicker oracle) {
+        System.out.println("\n=== " + title + " (R = " + rayCount + ") ===");
+        System.out.printf("%7s | %9s %5s | %10s %5s | %9s %5s %8s | %9s | %7s %5s %8s | %5s%n",
+                "N", "build ms", "x2", "brute us", "x2", "BVH us", "x2", "speedup",
+                "tests/ray", "nodes", "depth", "BVH MB", "wrong");
+
+        double lastBuild = 0, lastBrute = 0, lastBvh = 0;
+        for (long n = 1000; n <= maxN; n *= 2) {
+            int size = (int) n;
+            List<AABB> boxes = generateDistribution(dist, size, 2026L + size);
+            Ray[] rays = generateDistributionRays(dist, rayCount, boxes, 9000L + size);
+
+            usedHeapAfterGc();
+            long before = usedHeapAfterGc();
+            BVHPicker bvh = new BVHPicker(boxes, 32);
+            double mb = Math.max(0L, usedHeapAfterGc() - before) / (1024.0 * 1024.0);
+
+            double build = Double.MAX_VALUE, brute = Double.MAX_VALUE, fast = Double.MAX_VALUE;
+            for (int rep = 0; rep < 5; rep++) {   // lấy lần nhanh nhất để loại nhiễu
+                long t0 = System.nanoTime();
+                BVHPicker tmp = new BVHPicker(boxes, 32);
+                build = Math.min(build, (System.nanoTime() - t0) / 1e6);
+                if (tmp.size() != size) throw new IllegalStateException("size mismatch");
+
+                t0 = System.nanoTime();
+                for (Ray r : rays) oracle.pickFast(boxes, r, 1e9);
+                brute = Math.min(brute, (System.nanoTime() - t0) / 1e3 / rayCount);
+
+                t0 = System.nanoTime();
+                for (Ray r : rays) bvh.pickFast(r, 1e9);
+                fast = Math.min(fast, (System.nanoTime() - t0) / 1e3 / rayCount);
+            }
+
+            long tests = 0;
+            int wrong = 0;
+            for (Ray r : rays) {
+                PickingResult a = bvh.pickFast(r, 1e9);
+                tests += a.testedPrimitives;
+                if (!sameHit(a, oracle.pickFast(boxes, r, 1e9))) wrong++;
+            }
+
+            System.out.printf(Locale.US, "%7d | %9.2f %5s | %10.2f %5s | %9.2f %5s %7.1fx | %9.1f | %7d %5d %8.2f | %5d%n",
+                    size, build, ratio(build, lastBuild), brute, ratio(brute, lastBrute), fast, ratio(fast, lastBvh),
+                    brute / fast, (double) tests / rayCount, bvh.nodeCount(), bvh.maxDepth(), mb, wrong);
+            lastBuild = build;
+            lastBrute = brute;
+            lastBvh = fast;
+        }
+    }
+
+    private static String ratio(double now, double before) {
+        return before > 0 ? String.format(Locale.US, "%.2f", now / before) : "-";
     }
 
     private static Path resolveResultsDir() {
