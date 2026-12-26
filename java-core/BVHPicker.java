@@ -121,7 +121,7 @@ public class BVHPicker {
         double extZ = centroidBounds.maxZ - centroidBounds.minZ;
 
         if (strategy == Strategy.SAH) {
-            List<List<AABB>> parts = splitSah(subset, centroidBounds);
+            List<List<AABB>> parts = splitSah(subset, centroidBounds, null, null);
             if (parts != null) {
                 node.left = buildRecursive(parts.get(0), node);
                 node.right = buildRecursive(parts.get(1), node);
@@ -171,7 +171,8 @@ public class BVHPicker {
      * quét hai chiều để tính cost = SA(trái)*N(trái) + SA(phải)*N(phải), chọn (trục, vị trí cắt) rẻ nhất.
      * Trả về null nếu không có vị trí cắt hợp lệ (mọi tâm trùng nhau trên cả ba trục).
      */
-    private List<List<AABB>> splitSah(List<AABB> subset, AABB centroidBounds) {
+    // log và chosen chỉ dùng cho demo giải thích từng bước (null khi dựng cây bình thường)
+    private List<List<AABB>> splitSah(List<AABB> subset, AABB centroidBounds, StringBuilder log, int[] chosen) {
         double bestCost = Double.POSITIVE_INFINITY;
         int bestAxis = -1;
         int bestBin = -1;
@@ -217,6 +218,8 @@ public class BVHPicker {
             double[] accR = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
                     Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
             int runningR = 0;
+            List<String> lines = new ArrayList<>();
+            int lastLeft = -1;
             for (int i = SAH_BINS - 1; i >= 1; i--) {
                 if (cnt[i] > 0) {
                     double[] r = bb[i];
@@ -231,11 +234,19 @@ public class BVHPicker {
                 }
                 double rightArea = area(accR[0], accR[1], accR[2], accR[3], accR[4], accR[5]);
                 double cost = leftArea[i - 1] * nL + rightArea * runningR;
+                if (log != null && nL != lastLeft) {   // các bin trống cho cùng một cách chia, chỉ ghi một lần
+                    lines.add(0, "xyz".charAt(axis) + " " + nL + "|" + runningR + ": " + num(leftArea[i - 1]) + "*" + nL
+                            + " + " + num(rightArea) + "*" + runningR + " = " + num(cost));
+                    lastLeft = nL;
+                }
                 if (cost < bestCost) {
                     bestCost = cost;
                     bestAxis = axis;
                     bestBin = i - 1;
                 }
+            }
+            if (log != null) {
+                for (String line : lines) log.append(line).append('\n');
             }
         }
 
@@ -254,6 +265,10 @@ public class BVHPicker {
         }
         if (left.isEmpty() || right.isEmpty()) {
             return null;
+        }
+        if (chosen != null) {
+            chosen[0] = bestAxis;
+            chosen[1] = bestBin;
         }
         List<List<AABB>> out = new ArrayList<>(2);
         out.add(left);
@@ -816,6 +831,18 @@ public class BVHPicker {
         }
 
         AABB c = computeCentroidBounds(list);
+        if (strategy == Strategy.SAH) {
+            StringBuilder costs = new StringBuilder();
+            int[] chosen = new int[2];
+            List<List<AABB>> parts = splitSah(list, c, costs, chosen);
+            if (parts != null) {   // null: mọi tâm trùng nhau, cây thật cũng chia median
+                explainSah(s, t, c, parts, costs, chosen);
+                steps.add(s);
+                explain(node.left, name + "L", depth + 1, steps);
+                explain(node.right, name + "R", depth + 1, steps);
+                return;
+            }
+        }
         double ex = c.maxX - c.minX, ey = c.maxY - c.minY, ez = c.maxZ - c.minZ;
         s.axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ex && ey >= ez ? 1 : 2);
         String axisName = new String[]{"x", "y", "z"}[s.axis];
@@ -849,11 +876,55 @@ public class BVHPicker {
         explain(node.right, name + "R", depth + 1, steps);
     }
 
+    /** Phần giải thích SAH của một nút trong: các điểm cắt đã thử và điểm rẻ nhất. */
+    private void explainSah(BuildStep s, StringBuilder t, AABB c, List<List<AABB>> parts,
+                            StringBuilder costs, int[] chosen) {
+        int axis = chosen[0];
+        String axisName = "xyz".substring(axis, axis + 1);
+        s.axis = axis;
+        s.left = parts.get(0);
+        s.right = parts.get(1);
+        s.split = axisLo(c, axis) + (axisHi(c, axis) - axisLo(c, axis)) * (chosen[1] + 1) / SAH_BINS;
+
+        t.append("\n3) Put the centers into ").append(SAH_BINS).append(" bins on each axis, try a cut between bins\n");
+        t.append("cost = area(left) * nLeft + area(right) * nRight\n");
+        t.append("area = 2 * (dx*dy + dy*dz + dz*dx)\n\n");
+        t.append("Cuts tried (axis nLeft|nRight):\n").append(costs);
+        t.append("\n4) Cheapest: axis ").append(axisName).append(" at ").append(axisName).append(" = ").append(num(s.split)).append('\n');
+        double total = 0;
+        String[] side = {"Left", "Right"};
+        for (int i = 0; i < 2; i++) {
+            List<AABB> part = parts.get(i);
+            AABB b = computeBounds("part", part);
+            double dx = b.maxX - b.minX, dy = b.maxY - b.minY, dz = b.maxZ - b.minZ;
+            t.append(side[i]).append(" (").append(part.size()).append("):");
+            for (AABB box : part) t.append(' ').append(box.id.replace("box_", ""));
+            t.append("\narea = 2*(").append(num(dx)).append('*').append(num(dy)).append(" + ").append(num(dy)).append('*')
+                    .append(num(dz)).append(" + ").append(num(dz)).append('*').append(num(dx)).append(") = ")
+                    .append(num(b.surfaceArea())).append('\n');
+            total += b.surfaceArea() * part.size();
+        }
+        t.append("cost = ").append(num(total));
+        s.text = t.toString();
+    }
+
     public List<String> trace(Ray ray, double tMax) {
         List<String> steps = new ArrayList<>();
         FastState s = new FastState();
         if (root != null && !Double.isNaN(test("node", "root", root.bounds, ray, tMax, s, steps))) {
             walk(root, "root", ray, tMax, s, steps);
+        }
+        return steps;
+    }
+
+    // Demo only: brute force tests every box in id order, recorded in the same format as trace()
+    public List<String> traceBrute(Ray ray, double tMax) {
+        List<AABB> sorted = new ArrayList<>(allBoxes);
+        sorted.sort(Comparator.comparing((AABB a) -> a.id));
+        List<String> steps = new ArrayList<>();
+        FastState s = new FastState();
+        for (AABB box : sorted) {
+            test("box", box.id, box, ray, tMax, s, steps);
         }
         return steps;
     }

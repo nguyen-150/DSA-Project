@@ -51,6 +51,10 @@ var axes_root: Node3D
 var slab_button: Button
 var slab_label: RichTextLabel
 var zoom_row: HBoxContainer
+var brute := false # true while stepping through brute force
+var strategy := "MEDIAN"
+var tree_button: Button
+var tree_label: Label
 
 func _ready():
 	_build_stage()
@@ -153,7 +157,8 @@ func _on_line(line: String):
 		_apply_view()
 		_fill_lists()
 		_draw()
-		info.text = "Select a ray to see each step."
+		_show_trees(data)
+		info.text = data.get("note", "Select a ray to see each step.")
 		if sel_ray != "":
 			_send("TRACE " + sel_ray) # keep the selection after any change
 	elif data["type"] == "build":
@@ -174,10 +179,12 @@ func _on_line(line: String):
 	elif data["type"] == "trace":
 		if data["ray"] != sel_ray:
 			return # something else was picked while Java was answering
+		brute = data["brute"]
 		steps = data["steps"]
 		step_i = -1
+		timer.stop()
 		_draw()
-		info.text = "[b]%s[/b]\n%d steps. Press Next step." % [sel_ray, steps.size()]
+		info.text = "[b]%s, %s[/b]\n%d steps. Press Next step." % [sel_ray, "brute force" if brute else "BVH", steps.size()]
 	elif data["type"] == "bench":
 		_show_bench(data["rows"])
 	else:
@@ -290,7 +297,8 @@ func _build_ui():
 	hint.text = "Left click: pick ray / box\nRight drag: change view\nWheel: zoom"
 	hint.add_theme_font_size_override("font_size", 13)
 	hint.add_theme_color_override("font_color", Color("8fa8ff"))
-	left.add_child(hint)
+	hint.position = Vector2(280, 10) # just right of the left panel
+	layer.add_child(hint)
 	var axes_button := _button(left, "Hide axes", func(): pass)
 	axes_button.pressed.connect(func():
 		axes_root.visible = not axes_root.visible
@@ -322,21 +330,29 @@ func _build_ui():
 	right.add_child(info)
 	slab_label = RichTextLabel.new()
 	slab_label.bbcode_enabled = true
-	slab_label.fit_content = true
+	slab_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	slab_label.selection_enabled = true
 	slab_label.visible = false
 	right.add_child(slab_label)
-	slab_button = _button(right, "Show slab", func(): pass)
+	var trace_row := _row(right)
+	slab_button = _button(trace_row, "Show slab", func(): pass)
 	slab_button.toggle_mode = true
 	slab_button.toggled.connect(func(on):
 		slab_button.text = "Hide slab" if on else "Show slab"
 		_draw())
+	_button(trace_row, "Brute force", _brute_steps)
 	var legend := RichTextLabel.new()
 	legend.bbcode_enabled = true
 	legend.fit_content = true
 	trace_legend = legend
 	_trace_legend()
 	right.add_child(legend)
-	_button(right, "Show BVH build", func(): _send("BUILD"))
+	var tree_row := _row(right)
+	_button(tree_row, "Show BVH build", func(): _send("BUILD"))
+	tree_button = _button(tree_row, "Use SAH", func(): _send("TREE " + ("SAH" if strategy == "MEDIAN" else "MEDIAN")))
+	tree_label = Label.new()
+	tree_label.add_theme_font_size_override("font_size", 13)
+	right.add_child(tree_label)
 	setup_box = VBoxContainer.new()
 	setup_box.add_theme_constant_override("separation", 8)
 	right.add_child(setup_box)
@@ -344,7 +360,11 @@ func _build_ui():
 	in_boxes = _spin(setup_box, "Boxes: ", 15, 100000)
 	in_rays = _spin(setup_box, "Rays: ", 8, 2000)
 	in_seed = _spin(setup_box, "Seed: ", 1, 9999)
-	_button(setup_box, "Create scene", _init_scene)
+	var scene_row := _row(setup_box)
+	_button(scene_row, "Create scene", _init_scene)
+	_button(scene_row, "Edge cases", func():
+		sel_ray = ""
+		_send("CASES"))
 
 	# tree diagram, between the two side panels
 	tree_panel = PanelContainer.new()
@@ -412,6 +432,7 @@ func _init_scene():
 
 func _run_bench():
 	_leave_build()
+	slab_button.button_pressed = false
 	_draw()
 	info.text = "Measuring..."
 	_send("BENCH %d %d" % [int(in_boxes.value), int(in_rays.value)])
@@ -494,10 +515,13 @@ func _go(i: int):
 		verdict = "skip the whole branch"
 	elif s["t"] != null:
 		verdict = "hit, t = %.2f" % float(s["t"])
-	info.text = "[b]Step %d / %d[/b]\n\n%s %s\n\n%s\n\nResult: %s\nBest: %s\n\nBoxes tested\nBVH: %d\nBrute force: %d" % [
+	var total: int = scene_data["boxes"].size()
+	var tested := "Brute force: %d of %d" % [int(s["tests"]), total] if brute \
+		else "BVH: %d\nBrute force: %d" % [int(s["tests"]), total]
+	info.text = "[b]Step %d / %d[/b]\n\n%s %s\n\n%s\n\nResult: %s\nBest: %s\n\nBoxes tested\n%s" % [
 		step_i + 1, steps.size(), s["kind"], s["id"],
 		str(s["calc"]).replace(" | ", "\n"),
-		verdict, s["best"], int(s["tests"]), scene_data["boxes"].size()]
+		verdict, s["best"], tested]
 	_draw()
 
 # Keep the current tree node in view (waits one frame for the panel to get its size)
@@ -510,13 +534,18 @@ func _follow_tree():
 	tree_scroll.scroll_vertical = int(p.y - tree_scroll.size.y * 0.5)
 
 func _show_bench(rows: Array):
-	var text := "[b]Benchmark[/b] (total ms for all rays)\n"
+	var text := "[b]Complexity[/b] (N boxes, R rays)\nBrute force: query O(R*N), no build, extra space O(1)\n"
+	text += "BVH (median): query about O(R log N), worst O(R*N); build O(N log^2 N), space O(N)\n\n"
+	text += "[b]BVH drawbacks[/b]\n- Has to build and store a tree\n- Heavily overlapping boxes: nothing is skipped, can be slower than brute force\n"
+	text += "- Moving boxes stretch the nodes until a rebuild\n\n[b]Benchmark[/b] (total ms for all rays)\n"
 	for r in rows:
 		text += "\n[b]N = %d, R = %d[/b]\nBrute: %.3f ms\nBVH: %.3f ms (%.1fx faster)\nTree build: %.2f ms\nTree nodes: %d\nBoxes tested per ray: %.1f\nMismatches: %d\n" % [
 			int(r["n"]), int(r["r"]), r["brute"], r["bvh"],
 			r["brute"] / maxf(r["bvh"], 0.000001),
 			r["build"], int(r["nodes"]), r["tests"], int(r["wrong"])]
 	info.text = text
+	trace_legend.visible = false # give the text more room
+	tree_label.visible = false
 
 # ---------- mouse ----------
 # Clicks on the side panels never arrive here, the panels consume them first
@@ -734,6 +763,10 @@ func _draw_build():
 
 func _draw():
 	slab_label.visible = false
+	info.visible = true
+	trace_legend.visible = true
+	tree_label.visible = true
+	setup_box.visible = not building
 	for c in world.get_children():
 		world.remove_child(c)
 		c.queue_free()
@@ -830,6 +863,43 @@ func _draw():
 	if slab_button.button_pressed:
 		_draw_slab(chosen)
 
+func _brute_steps():
+	if sel_ray == "":
+		info.text = "Select a ray first."
+		return
+	_leave_build()
+	slab_button.button_pressed = false
+	_send("BRUTE " + sel_ray)
+
+# Median against SAH on the current boxes and rays
+func _show_trees(data: Dictionary):
+	strategy = data["strategy"]
+	tree_button.text = "Use SAH" if strategy == "MEDIAN" else "Use median"
+	var text := "In use: %s\n" % ("SAH" if strategy == "SAH" else "median")
+	for t in data["trees"]:
+		text += "%s: %d nodes, cost %.1f, %.1f boxes/ray\n" % [
+			"SAH" if t["name"] == "SAH" else "Median", int(t["nodes"]), t["cost"], t["tests"]]
+	tree_label.text = text
+
+# ---------- equations for the slab view ----------
+func _equations(o: Vector3, d: Vector3, lo: Vector3, hi: Vector3) -> String:
+	var text := "\nRay: P(t) = O + t*D\nO = (%.2f, %.2f, %.2f)\nD = (%.3f, %.3f, %.3f), length 1\n" % [o.x, o.y, o.z, d.x, d.y, d.z]
+	text += "\nBox: min <= P(t) <= max\nmin = (%.2f, %.2f, %.2f)\nmax = (%.2f, %.2f, %.2f)\n\n" % [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+	text += "t = (face - O) / D\n"
+	for i in 3:
+		var n: String = ["x", "y", "z"][i]
+		if absf(d[i]) < 1e-9:
+			text += "%s: D = 0, need %.2f <= %.2f <= %.2f\n" % [n, lo[i], o[i], hi[i]]
+			continue
+		for face in [lo[i], hi[i]]:
+			text += "t%s = (%.2f - %.2f) / %.3f = %.2f\n" % [n, face, o[i], d[i], (face - o[i]) / d[i]]
+	return text + "\n"
+
+func _hit_point(o: Vector3, d: Vector3, t: float) -> String:
+	var p := o + d * t
+	var note := " (origin is inside the box)" if t == 0.0 else ""
+	return "\n\nDistance = t = %.2f%s\nHit point = O + t*D = (%.2f, %.2f, %.2f)" % [t, note, p.x, p.y, p.z]
+
 # ---------- coordinate axes ----------
 func _build_axes(length := 12.0):
 	axes_root = Node3D.new()
@@ -864,6 +934,9 @@ func _build_axes(length := 12.0):
 # ---------- slab method ----------
 func _draw_slab(ray: Dictionary):
 	slab_label.visible = true
+	info.visible = false # give the equations the room
+	trace_legend.visible = false
+	setup_box.visible = false
 	var id: String = ray["first"]
 	var picked := box_list.get_selected_items()
 	if not picked.is_empty():
@@ -892,7 +965,7 @@ func _draw_slab(ray: Dictionary):
 	var near := -INF
 	var far := INF
 	var parallel_miss := false
-	var text := "[b]Slab test: %s[/b]\n" % id
+	var text := "[b]Slab test: %s[/b]\n" % id + _equations(o, d, lo, hi)
 
 	_edges(lo, hi, 0.035, Color.WHITE, 0.8)
 	_tube(o, o + d * 40.0, 0.04, RAY, 1.2)
@@ -928,7 +1001,7 @@ func _draw_slab(ray: Dictionary):
 		_tube(o + d * enter, o + d * leave, 0.12, purple, 2.0)
 		_point(o + d * enter, purple, "Enter %.2f" % enter)
 		_point(o + d * leave, purple, "Exit %.2f" % leave)
-		text += "[color=#2dffa0]Enter <= Exit: HIT[/color]"
+		text += "[color=#2dffa0]Enter <= Exit: HIT[/color]" + _hit_point(o, d, enter)
 	else:
 		text += "[color=#ff4d6d]MISS[/color]"
 	slab_label.text = text
@@ -991,7 +1064,7 @@ func _draw_slab_2d(ray: Dictionary, id: String, lo: Vector3, hi: Vector3):
 	var far_axis := -1
 	var miss := false
 	var spans := {}
-	var text := "[b]Slab test: %s[/b]\n" % id
+	var text := "[b]Slab test: %s[/b]\n" % id + _equations(o, d, lo, hi)
 	for i in 3:
 		if absf(d[i]) < 1e-9:
 			var inside: bool = o[i] >= lo[i] and o[i] <= hi[i]
@@ -1066,7 +1139,7 @@ func _draw_slab_2d(ray: Dictionary, id: String, lo: Vector3, hi: Vector3):
 		_tube(at.call(enter), at.call(leave), s * 0.05, purple, 2.0)
 		_point(at.call(enter), purple)
 		_point(at.call(leave), purple)
-		text += "[color=#2dffa0]Enter <= Exit: HIT[/color]"
+		text += "[color=#2dffa0]Enter <= Exit: HIT[/color]" + _hit_point(o, d, enter)
 	else:
 		text += "[color=#ff4d6d]MISS[/color]"
 	slab_label.text = text
