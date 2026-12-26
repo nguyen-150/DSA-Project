@@ -8,6 +8,7 @@ public class DemoServer {
     static final Map<String, Ray> rays = new TreeMap<>(
             Comparator.comparingInt((String s) -> Integer.parseInt(s.substring(4))));
     static BVHPicker bvh;
+    static BVHPicker.Strategy strategy = BVHPicker.Strategy.MEDIAN;
     static Random rng = new Random(1);
     static int dim = 3, nextBox = 0, nextRay = 0;
 
@@ -35,7 +36,10 @@ public class DemoServer {
                     case "DEL_BOX" -> { bvh.removeBox(p[1]); boxes.removeIf(b -> b.id.equals(p[1])); }
                     case "ADD_RAY" -> addRay();
                     case "DEL_RAY" -> rays.remove(p[1]);
-                    case "TRACE" -> { trace(p[1]); continue; }
+                    case "TRACE" -> { trace(p[1], false); continue; }
+                    case "BRUTE" -> { trace(p[1], true); continue; }
+                    case "TREE" -> { strategy = BVHPicker.Strategy.valueOf(p[1]); rebuildTree(); }
+                    case "CASES" -> { edgeCases(); sendScene(EDGE_NOTE); continue; }
                     case "BUILD" -> { build(); continue; }
                     case "BENCH" -> { bench(num(p[1]), num(p[2])); continue; }
                     case "QUIT" -> { return; }
@@ -63,7 +67,7 @@ public class DemoServer {
         rays.clear();
         nextBox = 0;
         nextRay = 0;
-        bvh = new BVHPicker(new ArrayList<>(), 16);
+        bvh = new BVHPicker(new ArrayList<>(), 16, strategy);
         for (int i = 0; i < Math.min(nBoxes, 200); i++) addBox();
         bvh.rebuild();
         for (int i = 0; i < Math.min(nRays, 50); i++) addRay();
@@ -84,7 +88,32 @@ public class DemoServer {
         return list;
     }
 
-    static void rebuildTree() { bvh = new BVHPicker(view(), 16); }
+    static void rebuildTree() { bvh = new BVHPicker(view(), 16, strategy); }
+
+    static final String EDGE_NOTE = "[b]Edge cases[/b]\\n\\nray_0: starts inside a box, t = 0\\n"
+            + "ray_1: parallel to X, lies on a box face, still a hit\\n"
+            + "ray_2: two boxes at the same t, the smaller id wins\\n"
+            + "ray_3: parallel to X and outside the box, a miss\\n\\nClick a ray to see each step.";
+
+    // Fixed scene, everything around y = 0 so it also works in 2D
+    static void edgeCases() {
+        boxes.clear();
+        rays.clear();
+        nextBox = 0;
+        nextRay = 0;
+        fixedBox(-9, -9, -7, -7);
+        fixedBox(0, -4, 2, -2);
+        fixedBox(0, 0, 2, 2);
+        fixedBox(0, 1, 3, 3);
+        fixedBox(0, 6, 2, 8);
+        double[] z = {-8, -4, 1.5, 5};
+        for (int i = 0; i < z.length; i++) rays.put("ray_" + i, new Ray(-8, 0, z[i], 1, 0, 0));
+        rebuildTree();
+    }
+
+    static void fixedBox(double x0, double z0, double x1, double z1) {
+        boxes.add(new AABB(String.format("box_%03d", nextBox++), x0, -1, z0, x1, 1, z1));
+    }
 
     static double rnd(double half) { return (rng.nextDouble() * 2 - 1) * half; }
 
@@ -116,7 +145,22 @@ public class DemoServer {
         return String.format(Locale.US, "[%f,%f,%f]", x, y, z);
     }
 
-    static void sendScene() {
+    // Median and SAH trees built fresh from the same boxes and queried with the same rays
+    static String compareTrees(List<AABB> shown) {
+        StringJoiner rows = new StringJoiner(",", "[", "]");
+        for (BVHPicker.Strategy s : BVHPicker.Strategy.values()) {
+            BVHPicker tree = new BVHPicker(shown, 16, s);
+            long tests = 0;
+            for (Ray r : rays.values()) tests += tree.pickFast(flat(r), T_MAX).testedPrimitives;
+            rows.add(String.format(Locale.US, "{\"name\":\"%s\",\"nodes\":%d,\"cost\":%f,\"tests\":%f}",
+                    s, tree.nodeCount(), tree.treeCost(), (double) tests / Math.max(1, rays.size())));
+        }
+        return rows.toString();
+    }
+
+    static void sendScene() { sendScene(null); }
+
+    static void sendScene(String note) {
         List<AABB> shown = view();
         StringJoiner bs = new StringJoiner(",", "[", "]");
         for (AABB b : shown) {
@@ -141,12 +185,16 @@ public class DemoServer {
             rs.add("{\"id\":\"" + id + "\",\"o\":" + vec(r.ox, r.oy, r.oz) + ",\"d\":" + vec(r.dx, r.dy, r.dz)
                     + ",\"first\":\"" + (first == null ? "-" : first) + "\",\"hits\":" + hs + "}");
         });
-        send("{\"type\":\"scene\",\"dim\":" + dim + ",\"boxes\":" + bs + ",\"rays\":" + rs + "}");
+        send("{\"type\":\"scene\",\"dim\":" + dim + ",\"boxes\":" + bs + ",\"rays\":" + rs
+                + ",\"strategy\":\"" + strategy + "\",\"trees\":" + compareTrees(shown)
+                + (note == null ? "" : ",\"note\":\"" + note + "\"") + "}");
     }
 
-    static void trace(String rayId) {
-        List<String> steps = bvh.trace(flat(rays.get(rayId)), T_MAX);
-        send("{\"type\":\"trace\",\"ray\":\"" + rayId + "\",\"steps\":[" + String.join(",", steps) + "]}");
+    static void trace(String rayId, boolean brute) {
+        Ray ray = flat(rays.get(rayId));
+        List<String> steps = brute ? bvh.traceBrute(ray, T_MAX) : bvh.trace(ray, T_MAX);
+        send("{\"type\":\"trace\",\"ray\":\"" + rayId + "\",\"brute\":" + brute
+                + ",\"steps\":[" + String.join(",", steps) + "]}");
     }
 
     // Rebuild first, so the explained tree is the one used by the next queries
