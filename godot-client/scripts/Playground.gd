@@ -55,6 +55,7 @@ var brute := false # true while stepping through brute force
 var strategy := "MEDIAN"
 var tree_button: Button
 var tree_label: Label
+var cases_button: Button
 
 func _ready():
 	_build_stage()
@@ -362,8 +363,9 @@ func _build_ui():
 	in_seed = _spin(setup_box, "Seed: ", 1, 9999)
 	var scene_row := _row(setup_box)
 	_button(scene_row, "Create scene", _init_scene)
-	_button(scene_row, "Edge cases", func():
+	cases_button = _button(scene_row, "Edge cases", func():
 		sel_ray = ""
+		cases_button.text = "Next case"
 		_send("CASES"))
 
 	# tree diagram, between the two side panels
@@ -428,6 +430,7 @@ func _apply_view():
 
 func _init_scene():
 	sel_ray = ""
+	cases_button.text = "Edge cases" # back to normal mode
 	_send("INIT %d %d %d %d" % [int(in_boxes.value), int(in_rays.value), int(in_seed.value), dim])
 
 func _run_bench():

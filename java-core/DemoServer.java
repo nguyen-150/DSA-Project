@@ -39,7 +39,7 @@ public class DemoServer {
                     case "TRACE" -> { trace(p[1], false); continue; }
                     case "BRUTE" -> { trace(p[1], true); continue; }
                     case "TREE" -> { strategy = BVHPicker.Strategy.valueOf(p[1]); rebuildTree(); }
-                    case "CASES" -> { edgeCases(); sendScene(EDGE_NOTE); continue; }
+                    case "CASES" -> { sendScene(edgeCase()); continue; }
                     case "BUILD" -> { build(); continue; }
                     case "BENCH" -> { bench(num(p[1]), num(p[2])); continue; }
                     case "QUIT" -> { return; }
@@ -90,30 +90,7 @@ public class DemoServer {
 
     static void rebuildTree() { bvh = new BVHPicker(view(), 16, strategy); }
 
-    static final String EDGE_NOTE = "[b]Edge cases[/b]\\n\\nray_0: starts inside a box, t = 0\\n"
-            + "ray_1: parallel to X, lies on a box face, still a hit\\n"
-            + "ray_2: two boxes at the same t, the smaller id wins\\n"
-            + "ray_3: parallel to X and outside the box, a miss\\n\\nClick a ray to see each step.";
 
-    // Fixed scene, everything around y = 0 so it also works in 2D
-    static void edgeCases() {
-        boxes.clear();
-        rays.clear();
-        nextBox = 0;
-        nextRay = 0;
-        fixedBox(-9, -9, -7, -7);
-        fixedBox(0, -4, 2, -2);
-        fixedBox(0, 0, 2, 2);
-        fixedBox(0, 1, 3, 3);
-        fixedBox(0, 6, 2, 8);
-        double[] z = {-8, -4, 1.5, 5};
-        for (int i = 0; i < z.length; i++) rays.put("ray_" + i, new Ray(-8, 0, z[i], 1, 0, 0));
-        rebuildTree();
-    }
-
-    static void fixedBox(double x0, double z0, double x1, double z1) {
-        boxes.add(new AABB(String.format("box_%03d", nextBox++), x0, -1, z0, x1, 1, z1));
-    }
 
     static double rnd(double half) { return (rng.nextDouble() * 2 - 1) * half; }
 
@@ -125,6 +102,56 @@ public class DemoServer {
         boxes.add(b);
         bvh.addBox(flat(b));
     }
+
+static int caseNo = 0; // which edge case is shown next
+
+// Each press shows one small scene that targets exactly one bug
+static String edgeCase() {
+    boxes.clear();
+    rays.clear();
+    int c = caseNo;
+    caseNo = (caseNo + 1) % 4;
+    double rayZ = 0;
+    String note;
+
+    switch (c) {
+        case 0 -> { // origin inside a box
+            fixedBox(0, -10, -2, -6, 2);
+            fixedBox(1, 0, -1, 2, 1);
+            note = "[b]Case 1/4: origin inside a box[/b]\\n\\nExpected: box_000, t = 0\\n"
+                    + "Bug: entry t is not clamped to 0, so t = -2";
+        }
+        case 1 -> { // parallel ray lying on a face
+            rayZ = 1;
+            fixedBox(0, 0, 1, 2, 3);
+            fixedBox(1, 6, 0, 8, 2);
+            note = "[b]Case 2/4: parallel ray on a box face[/b]\\n\\nExpected: box_000, t = 8\\n"
+                    + "Bug: 0 * Infinity = NaN, box_000 is missed and box_001 wins";
+        }
+        case 2 -> { // two boxes at the same distance
+            fixedBox(1, 0, -2, 3, 2); // added first on purpose
+            fixedBox(0, 0, -1, 2, 1);
+            note = "[b]Case 3/4: two boxes at the same t[/b]\\n\\nExpected: box_000, t = 8 (smaller id)\\n"
+                    + "Bug: no tie-break, box_001 wins because it is tested first";
+        }
+        default -> { // parallel ray outside the slab
+            fixedBox(0, 0, 1, 2, 3);
+            note = "[b]Case 4/4: parallel ray outside a box[/b]\\n\\nExpected: miss\\n"
+                    + "Bug: the parallel axis is skipped without checking, box_000 is reported";
+        }
+    }
+
+    rays.put("ray_0", new Ray(-8, 0, rayZ, 1, 0, 0));
+    nextBox = boxes.size();
+    nextRay = 1;
+    rebuildTree();
+    return note + "\\n\\nClick the ray to see each step. Press Edge cases for the next case.";
+}
+
+static void fixedBox(int id, double x0, double z0, double x1, double z1) {
+    boxes.add(new AABB(String.format("box_%03d", id), x0, -1, z0, x1, 1, z1));
+}
+
 
     static void addRay() {
         if (rays.size() >= 50) return;
